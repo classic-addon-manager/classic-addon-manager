@@ -133,6 +133,13 @@ Run `just` to list all recipes.
 | `just fmt-check`       | Check formatting without changing files                                      |
 | `just ci`              | `fmt-check`, `lint`, and `test`                                              |
 | `just clean`           | Remove build artifacts                                                       |
+| `just shot [FILTER]`   | Render the app's scenes to PNGs, `shot-baseline` and `shot-diff` compare runs |
+| `just test-ui`         | Run the behaviour tests of the app window                                    |
+| `just perf [FILTER]`   | Time the app's frames against a baseline saved with `just perf-baseline`     |
+| `just linux RECIPE`    | Run a recipe in the Linux harness container, e.g. `just linux shot`          |
+
+The last four belong to the dev harness, which runs the app's window on fixture data. [AGENTS.md](AGENTS.md) describes
+how to use it.
 
 ### Live Development
 
@@ -182,12 +189,12 @@ A Cargo workspace with one crate per layer. A crate only depends on the ones abo
 |---------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `crates/cam_core/`              | Everything that is not UI, without GPUI: addons, the server API (catalog, developer, AI chat), auth, config, self-updater, single-instance IPC, logging |
 | `crates/cam_ui/`                | The widget kit on gpui-kit: theme, Lucide icons and Geist fonts (`assets/`), components, Markdown rendering, toasts                                     |
-| `crates/classic-addon-manager/` | The app: `main.rs`, GPUI state (`state/`), and the window (`ui/`: shell, pages, chat). Owns the images in `assets/` and the Windows resources           |
+| `crates/classic-addon-manager/` | The app: `main.rs`, GPUI state (`state/`), and the window (`ui/`: shell, pages, chat), exposed to the dev harness in `tests/` through `lib.rs`. Owns the images in `assets/` and the Windows resources |
 
-| Directory | Description                                         |
-|-----------|-----------------------------------------------------|
-| `tools/`  | Version tool, asset generators, AppImage packaging  |
-| `docs/`   | README screenshots                                  |
+| Directory | Description                                                           |
+|-----------|-----------------------------------------------------------------------|
+| `tools/`  | Version tool, asset generators, AppImage packaging, harness container |
+| `docs/`   | README screenshots                                                    |
 
 ### Tech Stack
 

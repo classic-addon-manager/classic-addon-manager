@@ -1,20 +1,22 @@
 //! How pages write dates, times, numbers and shortened text.
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Local, Utc};
+use cam_core::clock;
+use chrono::{DateTime, Utc};
 
 /// Date and time in the local time zone, e.g. `05 Jul 2025 04:31 PM`, or `05 Jul 2025 16:31` when the OS clock is
 /// 24-hour (see [`clock_format`]). `short_month` uses `Jul` instead of `July`.
 pub fn format_to_local_time(date: &DateTime<Utc>, short_month: bool) -> String {
-    let local = date.with_timezone(&Local);
+    let local = clock::local(date);
     let month = if short_month { "%b" } else { "%B" };
     local.format(&format!("%d {month} %Y {}", clock_format())).to_string()
 }
 
-/// strftime hour/minute pattern matching the user's OS clock preference: `%H:%M` or `%I:%M %p`.
-/// Read once per process, changing the OS setting takes effect on restart.
+/// strftime hour/minute pattern matching the user's OS clock preference: `%H:%M` or `%I:%M %p`. A frozen
+/// [`clock`] always uses 24 hours. Read once per process, changing the OS setting takes effect on restart.
 pub fn clock_format() -> &'static str {
-    static FORMAT: LazyLock<&str> = LazyLock::new(|| if system_uses_24h() { "%H:%M" } else { "%I:%M %p" });
+    static FORMAT: LazyLock<&str> =
+        LazyLock::new(|| if clock::is_frozen() || system_uses_24h() { "%H:%M" } else { "%I:%M %p" });
     *FORMAT
 }
 
@@ -93,19 +95,19 @@ fn strftime_pattern_is_24h(pattern: &str) -> bool {
 
 /// Local date in `05 Jul 2025` style (day, month, year).
 pub fn format_to_local_date(date: &DateTime<Utc>, short_month: bool) -> String {
-    let local = date.with_timezone(&Local);
+    let local = clock::local(date);
     let month = if short_month { "%b" } else { "%B" };
     local.format(&format!("%d {month} %Y")).to_string()
 }
 
 /// Whole days since `date`.
 pub fn days_ago(date: &DateTime<Utc>) -> i64 {
-    (Utc::now() - *date).num_days()
+    (clock::now() - *date).num_days()
 }
 
 /// Time since `date` as "just now", "5m ago", "2h ago" or "3d ago".
 pub fn time_ago(date: &DateTime<Utc>) -> String {
-    time_ago_at(date, &Utc::now())
+    time_ago_at(date, &clock::now())
 }
 
 fn time_ago_at(date: &DateTime<Utc>, now: &DateTime<Utc>) -> String {

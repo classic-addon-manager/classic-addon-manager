@@ -2,3 +2,5 @@
 .idea/
 /tools/setversion/target
 /dist
+# What an agent writes for its task with the dev harness (see AGENTS.md). Its output and baselines go to target/.
+/crates/classic-addon-manager/tests/local/

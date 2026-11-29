@@ -11,11 +11,14 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+#[cfg(feature = "test-support")]
+pub use client::redirect_hosts;
 use client::request_large;
 pub use client::{
     API_URL, ApiError, Body, FieldError, FormPart, Method, Stream, client_header, download, open_stream, request,
     request_bare,
 };
+pub(crate) use client::{api_url, github_raw_url};
 
 use crate::serde_util::{go_time, null_default};
 
@@ -210,7 +213,7 @@ pub fn rate(name: &str, like: bool) -> Result<(), ApiError> {
 /// An addon's `README.md` from GitHub, `None` when the repository has none on that branch (empty = `main`).
 pub fn readme(repo: &str, branch: &str) -> Result<Option<String>, ApiError> {
     let branch = if branch.is_empty() { "main" } else { branch };
-    client::get_external_text(&format!("https://raw.githubusercontent.com/{repo}/refs/heads/{branch}/README.md"))
+    client::get_external_text(&format!("{}/{repo}/refs/heads/{branch}/README.md", github_raw_url()))
 }
 
 #[cfg(test)]

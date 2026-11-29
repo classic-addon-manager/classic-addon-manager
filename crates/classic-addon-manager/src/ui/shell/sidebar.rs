@@ -9,6 +9,7 @@ use cam_ui::{
     icons::{self, Lucide},
     theme::{TokensExt, Tw, TwText, alpha, lerp, lerp_color, radius, tw},
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{IconNamed, animation::cubic_bezier};
 use gpui_kit::{
     AnyView, App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
@@ -176,6 +177,7 @@ impl RenderOnce for SidebarItem {
                         .child(self.badge_count.to_string()),
                 )
             })
+            .test_support()
     }
 }
 

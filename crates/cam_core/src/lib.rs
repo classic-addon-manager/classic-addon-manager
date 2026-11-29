@@ -5,6 +5,7 @@ pub mod addon;
 pub mod api;
 pub mod app_state;
 pub mod auth;
+pub mod clock;
 pub mod config;
 pub mod diagnostics;
 pub mod file;

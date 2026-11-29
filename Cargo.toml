@@ -20,6 +20,7 @@ bytes = "1.12.1"
 chrono = { version = "0.4.45", features = ["serde"] }
 dirs = "7.0.0"
 form_urlencoded = "1.2.2"
+futures = "0.3.34"
 gpui-kit = { version = "=0.9.0", features = ["inspector"] }
 hex = "0.4.3"
 html5ever = "0.39"
@@ -52,6 +53,13 @@ debug = "limited"
 [profile.dev.package."*"]
 opt-level = 3
 debug = "limited"
+
+# `just perf`: optimized like a release build, without the slow link-time optimization.
+[profile.perf]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
 
 [profile.release]
 # Keep the symbol table so panic backtraces in app.log show function names at a small cost to file size.

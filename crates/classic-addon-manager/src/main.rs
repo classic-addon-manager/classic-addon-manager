@@ -1,31 +1,12 @@
-//! Classic Addon Manager. Bootstrap: CLI flag, single instance, assets/fonts/theme, window.
+//! Classic Addon Manager. Bootstrap: CLI flag, single instance, logging, then the window from the library.
 // Release builds link as a GUI app on Windows so launching doesn't spawn a console, debug keeps the console for stderr.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod assets;
-mod state;
-mod ui;
-
 use std::sync::Arc;
 
-use assets::Assets;
 use cam_core::{Backend, headless, ipc, logger, paths::Paths, startup};
 use cam_ui::components::{ErrorItem, error_dialog};
-use cam_ui::toast;
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind,
-    WindowOptions, point, px, size,
-};
-use ui::Shell;
-
-/// Window logical size in pixels, 985x640, also the minimum. gpui-kit's `WindowBorder` (hosted by `Root`) draws the
-/// client-side shadow margin (Linux only, `SHADOW_SIZE` = 20px in gpui-component 0.9.0) *inside* the window, so the
-/// real window is larger by that margin on each side.
-const WINDOW_W: f32 = 985.0;
-const WINDOW_H: f32 = 640.0;
-#[cfg(target_os = "linux")]
-const SHADOW_MARGIN: f32 = 20.0;
-#[cfg(not(target_os = "linux"))]
-const SHADOW_MARGIN: f32 = 0.0;
+use classic_addon_manager::{Assets, forward_auth_tokens, init, open_window, window_options, window_size};
+use gpui_kit::{App, AppContext as _, Bounds};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -73,38 +54,9 @@ fn main() {
     });
 
     gpui_kit::application().with_assets(Assets).run(move |cx: &mut App| {
-        gpui_kit::init(cx);
-        #[cfg(debug_assertions)]
-        ui::inspector::init(cx);
-        // Before `cam_ui::init`, which would install the HTTP client without the icon cache.
-        ui::install_http_client(cx, &backend.paths.cache);
-        // After `gpui_kit::init`: the toast layer is a deferred (priority 50) `Root` plugin.
-        cam_ui::init(cx, ui::accent(Default::default()));
-        state::init(cx, backend);
-        state::bootstrap(cx);
-
-        let margin = SHADOW_MARGIN * 2.0;
-        let min = size(px(WINDOW_W + margin), px(WINDOW_H + margin));
-        let bounds = Bounds::centered(None, min, cx);
-        let (window, _shell) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui_kit::TitlebarOptions {
-                    title: Some("Classic Addon Manager".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(9.0), px(9.0))),
-                }),
-                window_min_size: Some(min),
-                window_decorations: Some(WindowDecorations::Client),
-                window_background: WindowBackgroundAppearance::Transparent,
-                kind: WindowKind::Normal,
-                app_id: Some("classic-addon-manager".into()),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(window, cx)),
-        )
-        .expect("failed to open window");
+        init(cx, backend);
+        let bounds = Bounds::centered(None, window_size(), cx);
+        let window = open_window(window_options(bounds), cx).expect("failed to open window");
 
         forward_auth_tokens(window, token_rx, cx);
         // Startup problems are shown in one in-app error dialog listing every one of them.
@@ -151,28 +103,4 @@ fn install_panic_hook() {
         logger::sync();
         default_hook(info);
     }));
-}
-
-/// Auth deeplink tokens (received by the IPC server thread) are passed to the UI thread, which saves each one, raises
-/// the window and toasts the result.
-fn forward_auth_tokens(window: AnyWindowHandle, rx: async_channel::Receiver<String>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        while let Ok(token) = rx.recv().await {
-            let save = cx.update(|cx| {
-                let _ = window.update(cx, |_, window, _| window.activate_window());
-                state::user(cx).update(cx, |u, cx| u.save_token(token, cx))
-            });
-            let res = save.await;
-            cx.update(|cx| match res {
-                Ok(()) => {
-                    toast::success_titled(cx, "Success", "You have successfully signed in.");
-                }
-                Err(e) => {
-                    log::error!("Failed to save authentication session: {e:#}");
-                    toast::error(cx, "Failed to save authentication session.");
-                }
-            });
-        }
-    })
-    .detach();
 }

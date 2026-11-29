@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Hooks for the app's dev harness (crates/classic-addon-manager/tests).
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 async-channel.workspace = true

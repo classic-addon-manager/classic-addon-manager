@@ -7,6 +7,7 @@ use cam_ui::{
     icons,
     theme::{TokensExt, Tw, TwText, alpha, radius, tw},
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
     App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
@@ -136,5 +137,6 @@ impl RenderOnce for AddonListItem {
                     ),
             )
             .child(div().flex_none().flex().items_center().child(indicator))
+            .test_support()
     }
 }

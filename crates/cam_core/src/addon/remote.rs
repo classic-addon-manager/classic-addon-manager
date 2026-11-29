@@ -79,7 +79,7 @@ impl AddonDir<'_> {
             ..Default::default()
         };
         download::download_verified(
-            &format!("{}{url}", api::API_URL),
+            &format!("{}{url}", api::api_url()),
             &zip,
             &download::ExpectedDownload { sha256: &release.sha256, size: release.size_bytes },
             &mut |received| {

@@ -1,5 +1,6 @@
-// Everything here is Windows-only, for other targets the script emits nothing.
+// Apart from `local_harness_files`, everything here is Windows-only, for other targets the script emits nothing else.
 fn main() {
+    local_harness_files();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -21,4 +22,21 @@ fn main() {
     embed_resource::compile("resources/windows/app.rc", embed_resource::ParamsIncludeDirs(["resources/windows"]))
         .manifest_required()
         .unwrap();
+}
+
+/// The dev harness (tests/, see AGENTS.md) includes the fixtures, scenes and perf cases an agent writes for its task
+/// when they exist. They live in the gitignored `tests/local/`, so a fresh checkout has none and needs these cfgs to
+/// skip them.
+fn local_harness_files() {
+    println!("cargo:rustc-check-cfg=cfg(cam_local_fixtures, cam_local_scenes, cam_local_perf)");
+    let dir = std::path::Path::new("tests/local");
+    // Watching a missing path would rerun the script on every build, so watch tests/ until local/ exists.
+    println!("cargo:rerun-if-changed={}", if dir.exists() { "tests/local" } else { "tests" });
+    for (file, cfg) in
+        [("fixtures.rs", "cam_local_fixtures"), ("scenes.rs", "cam_local_scenes"), ("perf.rs", "cam_local_perf")]
+    {
+        if dir.join(file).exists() {
+            println!("cargo:rustc-cfg={cfg}");
+        }
+    }
 }

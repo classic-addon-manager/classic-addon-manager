@@ -465,7 +465,7 @@ fn version_row(
                         .line_height(px(16.5))
                         .text_color(alpha(t.muted_foreground, 0.7))
                         .child(SharedString::from(
-                            release_age(release.published_at, &Utc::now()).unwrap_or_else(|| " ".into()),
+                            release_age(release.published_at, &cam_core::clock::now()).unwrap_or_else(|| " ".into()),
                         )),
                 ),
         )

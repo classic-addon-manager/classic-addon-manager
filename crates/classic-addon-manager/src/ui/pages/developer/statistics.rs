@@ -7,7 +7,7 @@ use cam_ui::{
     icons,
     theme::{Tokens, TokensExt, TwText, alpha},
 };
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{Duration, NaiveDate};
 use gpui_kit::component::{
     Icon, Sizable as _,
     chart::{AreaChart, BarChart, LineChart},
@@ -440,7 +440,7 @@ impl Render for AddonStatistics {
                 .into_any_element();
         };
 
-        let today = Utc::now().date_naive();
+        let today = cam_core::clock::now().date_naive();
         let download_series = series_in_window(&stats.downloads.series, self.period, today);
         let recorded: Vec<ChartPoint> = series_in_window(&stats.subscribers.series, self.period, today)
             .into_iter()

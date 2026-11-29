@@ -9,6 +9,7 @@ use cam_ui::{
     icons,
     theme::{Tokens, TokensExt, TwText, alpha, radius},
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
     App, ElementId, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
@@ -248,6 +249,7 @@ impl RenderOnce for RemoteAddon {
                         window,
                         &t,
                     )))
+                    .test_support()
                     .into_any_element()
             }
             AddonViewMode::Grid => {
@@ -360,6 +362,7 @@ impl RenderOnce for RemoteAddon {
                                 &t,
                             ))),
                     )
+                    .test_support()
                     .into_any_element()
             }
         }

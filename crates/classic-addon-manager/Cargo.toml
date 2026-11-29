@@ -20,5 +20,27 @@ serde_json.workspace = true
 [build-dependencies]
 embed-resource.workspace = true
 
+# The dev harness (tests/, see AGENTS.md).
+[dev-dependencies]
+cam_core = { workspace = true, features = ["test-support"] }
+cam_ui = { workspace = true, features = ["test-support"] }
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+futures.workspace = true
+image.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+
+# Screenshots and timings run on request (`just shot`, `just perf`), not with `cargo test`.
+[[test]]
+name = "shots"
+harness = false
+test = false
+
+[[test]]
+name = "perf"
+harness = false
+test = false
+
 [target."cfg(windows)".dependencies]
 raw-window-handle.workspace = true

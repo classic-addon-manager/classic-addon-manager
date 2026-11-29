@@ -12,6 +12,7 @@ use cam_ui::{
     theme::{TokensExt, Tw, TwText, alpha, radius, shadow_sm, tw},
     toast,
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
     AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Render,
@@ -256,7 +257,8 @@ impl Render for DetailsPane {
                         update_dialog::open(Addon::clone(&addon), releases[&addon.name].clone(), window, cx)
                     })
                     .child(Icon::new(icons::DOWNLOAD).size(px(16.0)))
-                    .child(label),
+                    .child(label)
+                    .test_support(),
             )
         });
 

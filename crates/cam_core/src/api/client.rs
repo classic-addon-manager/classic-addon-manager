@@ -12,6 +12,37 @@ use serde_json::value::RawValue;
 use crate::auth;
 
 pub const API_URL: &str = "https://aac.gaijin.dev";
+/// GitHub's raw file host, which serves addon READMEs.
+pub const GITHUB_RAW_URL: &str = "https://raw.githubusercontent.com";
+
+/// The hosts the dev harness sends requests to instead: `(api, github_raw)`.
+#[cfg(feature = "test-support")]
+static TEST_HOSTS: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+/// Sends every later request for [`API_URL`] to `api_url` and every README fetch to `github_raw_url`, both without a
+/// trailing slash. Only the dev harness calls this (feature `test-support`), once per process.
+#[cfg(feature = "test-support")]
+pub fn redirect_hosts(api_url: String, github_raw_url: String) {
+    assert!(TEST_HOSTS.set((api_url, github_raw_url)).is_ok(), "the API hosts were already redirected");
+}
+
+/// [`API_URL`], or where [`redirect_hosts`] sent it.
+pub(crate) fn api_url() -> &'static str {
+    #[cfg(feature = "test-support")]
+    if let Some((api, _)) = TEST_HOSTS.get() {
+        return api;
+    }
+    API_URL
+}
+
+/// [`GITHUB_RAW_URL`], or where [`redirect_hosts`] sent it.
+pub(crate) fn github_raw_url() -> &'static str {
+    #[cfg(feature = "test-support")]
+    if let Some((_, raw)) = TEST_HOSTS.get() {
+        return raw;
+    }
+    GITHUB_RAW_URL
+}
 
 const JSON: &str = "application/json";
 
@@ -172,7 +203,7 @@ fn encode_form(parts: &[FormPart], boundary: &str) -> Vec<u8> {
 /// Sends one request to the server and returns the status and body text. POST and PUT always carry a
 /// `Content-Type`, even without a body.
 fn send(method: Method, path: &str, body: Body) -> Result<(u16, String), ApiError> {
-    let url = format!("{API_URL}{path}");
+    let url = format!("{}{path}", api_url());
     let a = &*REQUEST_AGENT;
     let resp = match method {
         Method::Get => with_app_headers(a.get(&url), JSON).call(),
@@ -451,7 +482,7 @@ impl Iterator for Stream {
 
 /// GETs `path` as an event stream. Only connecting is time-limited.
 pub fn open_stream(path: &str) -> Result<Stream, ApiError> {
-    let url = format!("{API_URL}{path}");
+    let url = format!("{}{path}", api_url());
     let mut resp = with_app_headers(STREAM_AGENT.get(&url), "text/event-stream").call().map_err(network)?;
     let status = resp.status().as_u16();
     if status != 200 {
@@ -475,7 +506,7 @@ fn is_api_url(url: &str, api_url: &str) -> bool {
 /// requests to the server carry the app headers: addon downloads redirect to the asset host, which must not see the
 /// session token.
 pub fn download(url: &str) -> Result<impl Read + Send + use<>, ApiError> {
-    download_from(url, API_URL, &auth::get_token())
+    download_from(url, api_url(), &auth::get_token())
 }
 
 /// [`download`] against the server at `api_url`, sending `token` to it.

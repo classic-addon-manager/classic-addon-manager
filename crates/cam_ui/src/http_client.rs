@@ -155,6 +155,14 @@ pub fn install_with_cache(cx: &mut App, cache: Option<Arc<DiskCache>>) {
     cx.set_http_client(Arc::new(UreqHttpClient::new(cache)));
 }
 
+/// Installs `client` in place of the ureq client, so the dev harness answers every request itself. Call before
+/// anything installs the ureq client. Only with the `test-support` feature.
+#[cfg(feature = "test-support")]
+pub fn install_test_client(cx: &mut App, client: Arc<dyn HttpClient>) {
+    cx.set_global(Installed);
+    cx.set_http_client(client);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

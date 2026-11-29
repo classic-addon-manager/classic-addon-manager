@@ -1,4 +1,5 @@
 //! `Button` with variants default, destructive, outline, secondary, ghost and link, and sizes default, sm, lg and icon.
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{Icon, IconNamed};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -218,5 +219,6 @@ impl RenderOnce for Button {
             .children(self.label)
             .children(self.children)
             .children(trailing)
+            .test_support()
     }
 }
