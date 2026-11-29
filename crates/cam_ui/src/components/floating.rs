@@ -4,7 +4,8 @@
 //! * [`Floating`] renders content in a `deferred` + `anchored` layer next to an anchor rectangle,
 //!   flipping to the opposite side when the preferred side does not fit (needs the content size, which is measured
 //!   during the first frame: that frame is drawn invisible).
-//! * [`FloatState`] is the keyed state every overlay trigger keeps (`open`, trigger bounds, measured size, focus).
+//! * [`FloatState`] is the keyed state the popover and menu triggers keep (`open`, trigger bounds, measured size,
+//!   focus). Tooltips keep a lighter state of their own.
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
@@ -286,7 +287,7 @@ impl RenderOnce for Floating {
     }
 }
 
-/// State kept (keyed by the overlay's element id) by popovers / menus / tooltips.
+/// State kept (keyed by the overlay's element id) by popovers / menus.
 pub(crate) struct FloatState {
     pub open: bool,
     /// Bounds of the trigger (or the click point for context menus), updated every frame.

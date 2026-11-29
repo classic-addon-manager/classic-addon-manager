@@ -115,7 +115,7 @@ impl Render for Shell {
             // dims the page while a dialog is open, dialogs draw above it
             .children(dialog::backdrop(window, cx))
             .child(icon_cache::frame_marker());
-        // Dialogs, sheets, menus and tooltips come from gpui-kit's `Root`, which wraps this view. Our toasts are a
+        // Dialogs, sheets and menus come from gpui-kit's `Root`, which wraps this view. Our toasts are a
         // `Root` plugin (`toast::init`) drawn above dialogs and sheets.
         // gpui-kit also draws empty full-window layers over our page, so the inspector would pick those instead of
         // our elements. While picking, we draw the page last to put it back on top. Dialogs and toasts still draw above.
