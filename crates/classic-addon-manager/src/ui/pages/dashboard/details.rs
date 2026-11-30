@@ -26,6 +26,7 @@ use crate::{
         addon_icon::{AddonIcon, AddonIconSize},
         format::format_to_local_time,
         rating_buttons::{RatingButtons, RatingSize},
+        shell,
     },
 };
 
@@ -73,6 +74,7 @@ impl DetailsPane {
     pub fn new(addon: Addon, model: Entity<DashboardModel>, cx: &mut Context<Self>) -> Self {
         let addons = state::addons(cx);
         cx.observe(&addons, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state::user(cx), |_, _, cx| cx.notify()).detach();
 
         let readme = queries::readme(cx);
         cx.observe(&readme, |_, _, cx| cx.notify()).detach();
@@ -262,6 +264,7 @@ impl Render for DetailsPane {
             )
         });
 
+        let authenticated = state::user(cx).read(cx).is_authenticated();
         let (shown, open_this) = (addon.clone(), this.clone());
         let menu = DropdownMenu::new()
             .id("addon-actions")
@@ -289,6 +292,13 @@ impl Render for DetailsPane {
                         .icon(icons::FOLDER_OPEN)
                         .on_click(move |_, cx| Self::open_directory(&a_dir, cx)),
                 );
+                if authenticated {
+                    m = m.item(
+                        MenuItem::new("Ask Daru")
+                            .icon(icons::MESSAGE_CIRCLE_QUESTION_MARK)
+                            .on_click(shell::toggle_chat),
+                    );
+                }
                 if shown.is_managed {
                     let (a_issue, a_version, a_unmanage) = (shown.clone(), shown.clone(), shown.clone());
                     m = m

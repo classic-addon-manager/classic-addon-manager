@@ -22,7 +22,11 @@ use gpui_kit::{
 };
 
 use crate::state::{self, AddonState, run_blocking, tasks::error_message};
-use crate::ui::pages::settings::page_header;
+use crate::ui::{
+    chat::{ChatContext, DiagnosticIssueSummary, diagnostics_context},
+    pages::settings::page_header,
+    shell,
+};
 
 struct Issue {
     error: SharedString,
@@ -97,6 +101,7 @@ impl TroubleshootingPage {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let addons = state::addons(cx);
         cx.observe(&addons, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state::user(cx), |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             addons,
             data: Diagnostics::default(),
@@ -128,12 +133,24 @@ impl TroubleshootingPage {
         self._scan = Some(cx.spawn(async move |this, cx| {
             let res = scan.await;
             let _ = this.update(cx, |this, cx| {
+                let diag = diagnostics_context(cx);
                 match res {
                     Err(e) => {
                         this.error = error_message(&e);
                         this.data = Diagnostics::default();
+                        diag.update(cx, |d, cx| d.set_issues(Vec::new(), cx));
                     }
                     Ok(issues) => {
+                        let summaries: Vec<DiagnosticIssueSummary> = issues
+                            .iter()
+                            .map(|i| DiagnosticIssueSummary {
+                                addon: i.addon.clone(),
+                                error: i.error.clone(),
+                                file: i.file.clone(),
+                                count: i.count,
+                            })
+                            .collect();
+                        diag.update(cx, |d, cx| d.set_issues(summaries, cx));
                         let mut grouped: Vec<(String, Vec<Issue>)> = Vec::new();
                         let count = issues.len();
                         for i in issues {
@@ -268,10 +285,13 @@ impl TroubleshootingPage {
                     .into_any_element(),
             )
         } else if issue_count > 0 {
+            let authenticated = state::user(cx).read(cx).is_authenticated();
             let rows = self.data.grouped.iter().enumerate().map(|(gi, (name, issues))| {
                 let title = if name == "x2ui" { "Addon API".to_string() } else { name.clone() };
                 let n = issues.len();
                 let sub = format!("{n} {}", plural(n, "issue", "issues"));
+                let addon_key = name.clone();
+                let title_for_ask = title.clone();
                 let trigger = move |open: bool| {
                     div()
                         .flex()
@@ -319,6 +339,17 @@ impl TroubleshootingPage {
                         .trigger_with(trigger)
                         .trigger_hover(move |s| s.bg(alpha(t.muted, 0.4)))
                         .content_with(move || {
+                            let summaries: Rc<[DiagnosticIssueSummary]> = issues
+                                .iter()
+                                .map(|i| DiagnosticIssueSummary {
+                                    addon: addon_key.clone(),
+                                    error: i.error.to_string(),
+                                    file: i.file.to_string(),
+                                    count: i.count,
+                                })
+                                .collect();
+                            let addon_key_click = addon_key.clone();
+                            let title_click = title_for_ask.clone();
                             div()
                                 .flex()
                                 .flex_col()
@@ -329,6 +360,26 @@ impl TroubleshootingPage {
                                 .px_4()
                                 .py_3()
                                 .children(issues.iter().map(|issue| issue_card(issue, &t, border60)))
+                                .when(authenticated, |d| {
+                                    d.child(
+                                        div().pt_1().flex().justify_end().child(
+                                            Button::new(SharedString::from(format!("diag-ask-daru-{gi}")))
+                                                .variant(ButtonVariant::Outline)
+                                                .size(ButtonSize::Sm)
+                                                .icon(icons::MESSAGE_CIRCLE_QUESTION_MARK)
+                                                .label("Ask Daru about these errors")
+                                                .on_click(move |_, window, cx| {
+                                                    let ctx =
+                                                        ChatContext::for_diagnostic_addon(&addon_key_click, &summaries);
+                                                    let prompt = format!(
+                                                        "Explain the {} errors from my addon log and how to fix them.",
+                                                        title_click
+                                                    );
+                                                    shell::open_chat_with_context(ctx, Some(prompt), window, cx);
+                                                }),
+                                        ),
+                                    )
+                                })
                                 .into_any_element()
                         }),
                 )

@@ -40,9 +40,11 @@ use crate::{
     },
     ui::{
         addon_icon::{AddonIcon, AddonIconSize},
+        chat::ChatContext,
         dependency_notify::notify_dependency_result,
         format::{days_ago, format_number, format_to_local_date},
         rating_buttons::RatingButtons,
+        shell,
     },
 };
 
@@ -952,6 +954,9 @@ impl RemoteAddonDialog {
                 .into_any_element()
         };
 
+        let authenticated = state::user(cx).read(cx).is_authenticated();
+        let ask_manifest = self.manifest.clone();
+
         div()
             .flex()
             .flex_none()
@@ -963,12 +968,35 @@ impl RemoteAddonDialog {
             .bg(alpha(t.background, 0.8))
             .p(px(16.0))
             .child(
-                div().flex().items_center().gap(px(4.0)).child(
-                    RatingButtons::new("dialog-rating")
-                        .rating(rating_value)
-                        .disabled(rating_disabled)
-                        .on_rate(move |value, _window, cx| model.update(cx, |m, cx| m.rate(value, cx))),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        RatingButtons::new("dialog-rating")
+                            .rating(rating_value)
+                            .disabled(rating_disabled)
+                            .on_rate(move |value, _window, cx| model.update(cx, |m, cx| m.rate(value, cx))),
+                    )
+                    .when(authenticated, |d| {
+                        let manifest = ask_manifest.clone();
+                        d.child(
+                            Button::new("dialog-ask-daru")
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Sm)
+                                .icon(icons::MESSAGE_CIRCLE_QUESTION_MARK)
+                                .label("Ask Daru")
+                                .on_click(move |_, window, cx| {
+                                    dialog::close(window, cx);
+                                    shell::open_chat_with_context(
+                                        ChatContext::for_catalog_addon(&manifest),
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        )
+                    }),
             )
             .child(match progress {
                 // Same size as the install button. Fills with the download, then with the extracted files.

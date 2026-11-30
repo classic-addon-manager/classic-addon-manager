@@ -1,26 +1,21 @@
-//! Sidebar account area: a "Sign in with Discord" button, or the account dropdown plus the chat button once signed in.
+//! Sidebar account area: a "Sign in with Discord" button, or the account dropdown once signed in.
 use cam_ui::{
-    components::{Align, DialogSpec, DropdownMenu, MenuItem, Side, Tooltip, dialog},
+    components::{Align, DropdownMenu, MenuItem, Side},
     icons,
     theme::{TokensExt, TwText, alpha, radius},
     toast,
 };
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Rgba,
-    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, prelude::FluentBuilder as _, px,
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Rgba, StatefulInteractiveElement,
+    Styled, Transformation, Window, div, percentage, prelude::FluentBuilder as _, px,
 };
 
-use crate::{
-    state,
-    ui::chat::{AiChatDialog, user_avatar},
-};
+use crate::{state, ui::chat::user_avatar};
 
 const DISCORD_AUTH_URL: &str = "https://discord.com/oauth2/authorize?client_id=1331010099916836914&response_type=code&redirect_uri=https%3A%2F%2Faac.gaijin.dev%2Fauth%2Fdiscord%2Fcallback2&scope=identify";
 
 pub struct UserBar {
-    /// The chat view lives as long as the signed-in session, so its messages survive closing and reopening the dialog.
-    chat: Option<Entity<AiChatDialog>>,
     menu_open: bool,
 }
 
@@ -28,32 +23,7 @@ impl UserBar {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let user = state::user(cx);
         cx.observe(&user, |_, _, cx| cx.notify()).detach();
-        Self { chat: None, menu_open: false }
-    }
-
-    fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chat = match &self.chat {
-            Some(c) => c.clone(),
-            None => {
-                let c = cx.new(|cx| AiChatDialog::new(window, cx));
-                self.chat = Some(c.clone());
-                c
-            }
-        };
-        let on_close = chat.clone();
-        dialog::open(
-            window,
-            cx,
-            // Chat dialog without padding or a close button, up to 70% of the window wide.
-            DialogSpec::new()
-                .padded(false)
-                .show_close(false)
-                .max_width(px(100_000.0))
-                .max_width_frac(0.7)
-                .content_view(chat.clone())
-                .on_close(move |_, cx| on_close.update(cx, |c, cx| c.on_closed(cx))),
-        );
-        chat.update(cx, |c, cx| c.on_open(window, cx));
+        Self { menu_open: false }
     }
 
     fn sign_out(cx: &mut gpui_kit::App) {
@@ -77,8 +47,6 @@ impl Render for UserBar {
         };
 
         if !authenticated {
-            // Signing out discards the chat view.
-            self.chat = None;
             self.menu_open = false;
             let discord: gpui_kit::Hsla = Rgba { r: 88.0 / 255.0, g: 101.0 / 255.0, b: 242.0 / 255.0, a: 1.0 }.into();
             return div()
@@ -188,22 +156,6 @@ impl Render for UserBar {
             .flex_1()
             .min_w_0();
 
-        let chat_button = Tooltip::new("Ask a friendly Daru").side(Side::Top).side_offset(6.0).child(
-            div()
-                .id("user-chat-button")
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .size(px(36.0))
-                .rounded(radius::LG)
-                .text_color(t.muted_foreground)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(t.primary))
-                .on_click(cx.listener(|this, _, window, cx| this.open_chat(window, cx)))
-                .child(Icon::new(icons::MESSAGE_CIRCLE_QUESTION_MARK).size(px(16.0))),
-        );
-
         div()
             .w_full()
             .px(px(12.0))
@@ -215,7 +167,7 @@ impl Render for UserBar {
                     .border_color(alpha(t.border, 0.5))
                     .bg(alpha(t.secondary, 0.2))
                     .p(px(6.0))
-                    .child(div().flex().items_center().gap(px(4.0)).child(dropdown).child(chat_button)),
+                    .child(div().flex().items_center().child(dropdown)),
             )
             .into_any_element()
     }

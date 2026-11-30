@@ -1,5 +1,5 @@
-//! Toolbar of the dashboard: search box, Refresh and Install ZIP buttons and the addon and update count badges. It is
-//! shown in the title bar.
+//! Toolbar of the dashboard: search box, Refresh and Install ZIP buttons and the update count badge. It is shown in
+//! the title bar.
 use cam_ui::{
     components::{
         Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Input, InputState, Tooltip, on_input_settled, spinner,
@@ -45,8 +45,7 @@ impl Render for DashboardToolbar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let store = self.addons.read(cx);
-        let (count, updates, checking) =
-            (store.installed_addons.len(), store.updates_available_count, store.is_checking_for_updates);
+        let (updates, checking) = (store.updates_available_count, store.is_checking_for_updates);
         let installing = store.is_installing_zip();
         let addons = self.addons.clone();
 
@@ -124,17 +123,6 @@ impl Render for DashboardToolbar {
                                 ),
                             ),
                     )
-                    .children((count > 0).then(|| {
-                        Badge::new(SharedString::from(format!(
-                            "{count} {}",
-                            if count == 1 { "addon" } else { "addons" }
-                        )))
-                        .variant(BadgeVariant::Secondary)
-                        .icon(icons::PACKAGE)
-                        .text_color(t.muted_foreground)
-                        .px(px(8.0))
-                        .py(px(4.0))
-                    }))
                     .children((updates > 0).then(|| {
                         Badge::new(SharedString::from(format!(
                             "{updates} update{}",

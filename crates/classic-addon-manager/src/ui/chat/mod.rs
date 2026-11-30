@@ -1,5 +1,7 @@
-//! The AI chat dialog. The sidebar's `UserBar` (`ui::shell`) opens it.
+//! The Daru Companion Rail, hosted by `ui::shell::Shell`.
+mod context;
 mod conversation;
-mod dialog;
+mod rail;
 
-pub use dialog::{AiChatDialog, user_avatar};
+pub use context::{ChatContext, DiagnosticIssueSummary, diagnostics_context};
+pub use rail::{AiChatRail, CHAT_DOCK_MIN_WIDTH, CHAT_RAIL_WIDTH, user_avatar};

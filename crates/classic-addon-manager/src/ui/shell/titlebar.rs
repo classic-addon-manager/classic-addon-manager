@@ -10,12 +10,14 @@
 //! performs the move (plus Aero Snap, double-click maximise and the system menu).
 use cam_ui::{
     icons,
-    theme::{TokensExt, alpha, radius},
+    theme::{TokensExt, Tw, TwText, alpha, radius, tw},
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{IconNamed, InteractiveElementExt as _};
 use gpui_kit::{
-    AnyView, App, Decorations, Div, Global, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img, prelude::FluentBuilder as _, px, svg,
+    AnyView, App, Decorations, Div, FontWeight, Global, InteractiveElement, IntoElement, MouseButton, ObjectFit,
+    ParentElement, RenderOnce, StatefulInteractiveElement, Styled, StyledImage as _, Window, WindowControlArea, div,
+    img, prelude::FluentBuilder as _, px, svg,
 };
 
 use crate::assets::images;
@@ -61,11 +63,13 @@ impl gpui_kit::Render for DragState {
 #[derive(IntoElement)]
 pub struct TitleBar {
     slot: Option<AnyView>,
+    /// `Some(open)` when the user is signed in and the Daru rail trigger should be shown, `None` when signed out.
+    daru_open: Option<bool>,
 }
 
 impl TitleBar {
-    pub fn new(slot: Option<AnyView>) -> Self {
-        Self { slot }
+    pub fn new(slot: Option<AnyView>, daru_open: Option<bool>) -> Self {
+        Self { slot, daru_open }
     }
 }
 
@@ -199,9 +203,63 @@ impl RenderOnce for TitleBar {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .px(px(16.0))
+                    .px(px(if self.daru_open.is_some() { 10.0 } else { 16.0 }))
                     .when_some(self.slot, |this: Div, slot| this.child(slot)),
             )
+            // Daru companion rail toggle.
+            .when_some(self.daru_open, |this, open| {
+                let primary = t.primary;
+                let border = t.border;
+                let muted_fg = t.muted_foreground;
+                let fg = t.foreground;
+                let emerald = tw(Tw::Emerald, 400);
+                let hover_bg = if open { alpha(primary, 0.22) } else { alpha(t.secondary, 0.7) };
+                this.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.0))
+                        .mr(px(6.0))
+                        .no_drag()
+                        .child(
+                            div()
+                                .id("titlebar-daru-toggle")
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .h(px(28.0))
+                                .px(px(8.0))
+                                .rounded(radius::MD)
+                                .border_1()
+                                .border_color(if open { alpha(primary, 0.4) } else { alpha(border, 0.9) })
+                                .bg(if open { alpha(primary, 0.14) } else { alpha(t.secondary, 0.35) })
+                                .text_xs_tw()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if open { primary } else { muted_fg })
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg).text_color(if open { primary } else { fg }))
+                                .on_click(|_, window, cx| {
+                                    cx.stop_propagation();
+                                    super::toggle_chat(window, cx);
+                                })
+                                .child(
+                                    img(images::SUPPORT_DARU_ALT_SM)
+                                        .size(px(16.0))
+                                        .rounded_full()
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                                .child("Daru")
+                                .child(div().size(px(5.0)).rounded_full().bg(if open {
+                                    emerald
+                                } else {
+                                    alpha(muted_fg, 0.4)
+                                }))
+                                .test_support(),
+                        )
+                        .child(div().w(px(1.0)).h(px(14.0)).bg(alpha(border, 0.8))),
+                )
+            })
             .child(
                 div()
                     .flex()

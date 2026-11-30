@@ -138,6 +138,82 @@ pub fn format_number(n: i64) -> String {
     if n < 0 { format!("-{out}") } else { out }
 }
 
+/// The user's OS display UI language as a BCP-47 tag (e.g. `"en-US"`, `"de-DE"`, `"nb-NO"`), read once per process.
+/// Returns `None` when the OS does not report a specific language (e.g. POSIX `"C"` locale).
+pub fn system_ui_language() -> Option<&'static str> {
+    static LANG: LazyLock<Option<String>> = LazyLock::new(detect_system_ui_language);
+    LANG.as_deref()
+}
+
+/// Windows: preferred display UI language from Windows Settings (`GetUserPreferredUILanguages`, `MUI_LANGUAGE_NAME`),
+/// distinct from the Region/Format locale used for dates and numbers.
+#[cfg(windows)]
+fn detect_system_ui_language() -> Option<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserPreferredUILanguages(
+            flags: u32,
+            num_languages: *mut u32,
+            languages_buffer: *mut u16,
+            buffer_size: *mut u32,
+        ) -> i32;
+    }
+    const MUI_LANGUAGE_NAME: u32 = 0x8;
+    let mut num = 0u32;
+    let mut len = 0u32;
+    // SAFETY: first call queries the required UTF-16 buffer size with a null buffer pointer.
+    let ok = unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut num, std::ptr::null_mut(), &mut len) };
+    if ok == 0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` has `len` u16 elements, matching `len` passed to the API.
+    let ok = unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut num, buf.as_mut_ptr(), &mut len) };
+    if ok == 0 {
+        return None;
+    }
+    // Multi-string of NUL-terminated BCP-47 tags; take the first non-empty entry.
+    let first = buf.split(|&c| c == 0).find(|s| !s.is_empty())?;
+    normalize_language_tag(&String::from_utf16_lossy(first))
+}
+
+/// Linux: preferred message language from environment variables (`LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, `LANG`).
+#[cfg(target_os = "linux")]
+fn detect_system_ui_language() -> Option<String> {
+    // POSIX/GNU convention: if LC_ALL is explicitly C/POSIX, honour it and skip LANGUAGE.
+    if let Ok(all) = std::env::var("LC_ALL")
+        && !all.trim().is_empty()
+    {
+        return normalize_language_tag(&all);
+    }
+    for key in ["LANGUAGE", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(key)
+            && let Some(tag) = normalize_language_tag(&val)
+        {
+            return Some(tag);
+        }
+    }
+    None
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn detect_system_ui_language() -> Option<String> {
+    None
+}
+
+/// Normalizes a raw OS locale or `LANGUAGE` value (e.g. `"de_DE.UTF-8"`, `"nb_NO:nb:no"`, `"en-US"`) into a clean
+/// BCP-47 tag, returning `None` for empty or POSIX `"C"`/`"POSIX"` values.
+fn normalize_language_tag(raw: &str) -> Option<String> {
+    for part in raw.split(':') {
+        let base = part.trim().split('.').next().unwrap_or("").split('@').next().unwrap_or("").trim();
+        if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {
+            continue;
+        }
+        return Some(base.replace('_', "-"));
+    }
+    None
+}
+
 /// The first `n` characters of `s`, cut on a character boundary (used for error messages in toasts and banners).
 pub fn truncate_chars(s: &str, n: usize) -> &str {
     match s.char_indices().nth(n) {
@@ -184,5 +260,17 @@ mod tests {
     fn truncate_is_char_safe() {
         assert_eq!(truncate_chars("héllo", 2), "hé");
         assert_eq!(truncate_chars("ab", 5), "ab");
+    }
+
+    #[test]
+    fn normalizes_language_tags() {
+        assert_eq!(normalize_language_tag("en-US").as_deref(), Some("en-US"));
+        assert_eq!(normalize_language_tag("de_DE.UTF-8").as_deref(), Some("de-DE"));
+        assert_eq!(normalize_language_tag("fr_FR@euro").as_deref(), Some("fr-FR"));
+        assert_eq!(normalize_language_tag("nb_NO:nb:en").as_deref(), Some("nb-NO"));
+        assert_eq!(normalize_language_tag("C:de_DE.UTF-8").as_deref(), Some("de-DE"));
+        assert_eq!(normalize_language_tag("C"), None);
+        assert_eq!(normalize_language_tag("POSIX"), None);
+        assert_eq!(normalize_language_tag("   "), None);
     }
 }

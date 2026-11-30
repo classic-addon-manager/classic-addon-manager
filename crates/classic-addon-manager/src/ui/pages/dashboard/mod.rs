@@ -32,10 +32,12 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px,
 };
 
+pub(crate) use self::model::model;
+
 use self::{
     details::DetailsPane,
     list_item::AddonListItem,
-    model::{DashboardModel, ListedAddon, filtered_addons, model, reconcile_selection},
+    model::{DashboardModel, ListedAddon, filtered_addons, reconcile_selection},
 };
 use crate::{
     state::{self, AddonState},

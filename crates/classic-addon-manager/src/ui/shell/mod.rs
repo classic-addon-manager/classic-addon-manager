@@ -1,5 +1,5 @@
-//! Root view: title bar, 220 px sidebar and the active page, plus the dialog backdrop. It also owns the sidebar's
-//! account area and the dialogs shown at startup (app update, Ko-fi).
+//! Root view: title bar, 220 px sidebar, active page, adaptive Daru companion rail and the
+//! dialog backdrop. It also owns the sidebar's account area and the dialogs shown at startup (app update, Ko-fi).
 mod app_update_dialog;
 mod sidebar;
 mod support_dialog;
@@ -9,24 +9,51 @@ mod widgets;
 
 use std::rc::Rc;
 
-use cam_ui::{components::dialog, theme::TokensExt};
+use cam_ui::{
+    components::{dialog, floating::window_area},
+    theme::TokensExt,
+};
 use gpui_kit::base::Root;
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, IntoElement, ParentElement, Render, Styled, Window, deferred, div,
+    AnyView, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Render, Styled, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 
 use self::sidebar::{OpenUpdateHandler, PageHandler, SidebarProps, sidebar};
 use self::titlebar::{TitleBar, TitleBarSlot, clear_slot};
 use self::user_bar::UserBar;
+use super::chat::{AiChatRail, CHAT_DOCK_MIN_WIDTH, CHAT_RAIL_WIDTH, ChatContext};
 use super::icon_cache;
 use super::pages::{self, PageId};
 use crate::state;
+
+/// Width currently taken in-flow by the docked Daru rail (`0.0` when closed or in overlay mode). Observed by
+/// `AddonsPage` so its virtualized grid recalculates column count when the rail docks on wide windows.
+#[derive(Clone, Copy, Default)]
+pub struct DockedChatWidth(pub f32);
+impl Global for DockedChatWidth {}
+
+/// Current width taken in-flow by the docked Daru rail.
+pub fn docked_chat_width(cx: &App) -> f32 {
+    cx.try_global::<DockedChatWidth>().map_or(0.0, |w| w.0)
+}
+
+fn set_docked_chat_width(width: f32, cx: &mut App) {
+    let current = docked_chat_width(cx);
+    if (current - width).abs() > f32::EPSILON {
+        cx.set_global(DockedChatWidth(width));
+    }
+}
 
 pub struct Shell {
     active: PageId,
     started: bool,
     page: Option<AnyView>,
     user_bar: Option<AnyView>,
+    /// The Daru rail entity lives as long as the signed-in session so the conversation survives closing and switching
+    /// pages. Dropped on sign-out.
+    chat: Option<Entity<AiChatRail>>,
+    chat_open: bool,
 }
 
 impl Shell {
@@ -37,7 +64,7 @@ impl Shell {
         cx.observe(&state::addons(cx), |_, _, cx| cx.notify()).detach();
         cx.observe(&state::app_info(cx), |_, _, cx| cx.notify()).detach();
         cx.observe_global::<TitleBarSlot>(|_, cx| cx.notify()).detach();
-        Self { active: PageId::Dashboard, started: false, page: None, user_bar: None }
+        Self { active: PageId::Dashboard, started: false, page: None, user_bar: None, chat: None, chat_open: false }
     }
 
     /// Switches page. The title-bar slot is cleared and the page is created fresh.
@@ -48,6 +75,61 @@ impl Shell {
         clear_slot(cx);
         self.active = id;
         self.page = Some(pages::build_page(id, window, cx));
+        if let Some(chat) = &self.chat {
+            chat.update(cx, |c, cx| c.set_active_page(id, cx));
+        }
+        cx.notify();
+    }
+
+    fn ensure_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<AiChatRail> {
+        if let Some(chat) = &self.chat {
+            return chat.clone();
+        }
+        let active = self.active;
+        let chat = cx.new(|cx| AiChatRail::new(active, window, cx));
+        self.chat = Some(chat.clone());
+        chat
+    }
+
+    pub fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !state::user(cx).read(cx).is_authenticated() {
+            return;
+        }
+        if self.chat_open {
+            self.close_chat(cx);
+        } else {
+            let chat = self.ensure_chat(window, cx);
+            self.chat_open = true;
+            chat.update(cx, |c, cx| c.on_open(window, cx));
+            cx.notify();
+        }
+    }
+
+    pub fn close_chat(&mut self, cx: &mut Context<Self>) {
+        if !self.chat_open {
+            return;
+        }
+        self.chat_open = false;
+        if let Some(chat) = &self.chat {
+            chat.update(cx, |c, cx| c.on_closed(cx));
+        }
+        set_docked_chat_width(0.0, cx);
+        cx.notify();
+    }
+
+    pub fn open_chat_with_context(
+        &mut self,
+        context: ChatContext,
+        prompt: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !state::user(cx).read(cx).is_authenticated() {
+            return;
+        }
+        let chat = self.ensure_chat(window, cx);
+        self.chat_open = true;
+        chat.update(cx, |c, cx| c.open_with_context(context, prompt, window, cx));
         cx.notify();
     }
 
@@ -71,10 +153,28 @@ impl Render for Shell {
             self.start(window, cx);
         }
         let authenticated = state::user(cx).read(cx).is_authenticated();
-        // sidebar: leave the developer page when logged out
-        if !authenticated && self.active == PageId::Developer {
-            self.set_active(PageId::Dashboard, window, cx);
+        // Signing out leaves Developer and discards the Daru session immediately.
+        if !authenticated {
+            if self.active == PageId::Developer {
+                self.set_active(PageId::Dashboard, window, cx);
+            }
+            self.chat = None;
+            self.chat_open = false;
         }
+
+        let viewport: f32 = window_area(window).size.width.into();
+        let chat_open = authenticated && self.chat_open;
+        let chat_docked = chat_open && viewport >= CHAT_DOCK_MIN_WIDTH;
+        set_docked_chat_width(if chat_docked { CHAT_RAIL_WIDTH } else { 0.0 }, cx);
+
+        let chat_view = if chat_open {
+            let chat = self.ensure_chat(window, cx);
+            chat.update(cx, |c, _| c.set_docked(chat_docked));
+            Some(chat)
+        } else {
+            None
+        };
+
         let addons = state::addons(cx).read(cx);
         let app_info = state::app_info(cx).read(cx);
         let slot = cx.try_global::<TitleBarSlot>().and_then(|s| s.0.clone());
@@ -100,6 +200,51 @@ impl Render for Shell {
             cx,
         );
 
+        let overlay_w = CHAT_RAIL_WIDTH.min((viewport - 220.0 - 24.0).max(320.0));
+        let page_area = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .children(self.page.clone())
+            // Compact windows (< 1360 px): Daru overlays the right side of the page without covering the sidebar or
+            // titlebar, and without squashing Dashboard or Addon Browser layouts. `occlude()` blocks pointer hits and
+            // scrolling from passing through to the page underneath.
+            .when(!chat_docked, |d| {
+                d.when_some(chat_view.clone(), |d, chat| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .bottom_0()
+                            .w(px(overlay_w))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                            .child(chat),
+                    )
+                })
+            });
+
+        let workspace = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(sidebar)
+            .child(page_area)
+            // Wide windows (>= 1360 px): Daru docks in-flow as a side-by-side companion pane.
+            .when(chat_docked, |d| {
+                d.when_some(chat_view, |d, chat| {
+                    d.child(div().flex_none().w(px(CHAT_RAIL_WIDTH)).h_full().min_h_0().child(chat))
+                })
+            });
+
         let shell = div()
             .size_full()
             .relative()
@@ -108,10 +253,21 @@ impl Render for Shell {
             .overflow_hidden()
             .bg(t.background)
             .text_color(t.foreground)
-            .child(TitleBar::new(slot))
-            .child(div().flex().flex_1().min_h_0().w_full().child(sidebar).child(
-                div().flex().flex_col().flex_1().min_w_0().min_h_0().overflow_hidden().children(self.page.clone()),
-            ))
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                if dialog::is_open(window, cx) {
+                    return;
+                }
+                let ks = &ev.keystroke;
+                if ks.key == "/" && (ks.modifiers.control || ks.modifiers.platform) {
+                    this.toggle_chat(window, cx);
+                    cx.stop_propagation();
+                } else if ks.key == "escape" && this.chat_open && !chat_docked {
+                    this.close_chat(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(TitleBar::new(slot, authenticated.then_some(chat_open)))
+            .child(workspace)
             // dims the page while a dialog is open, dialogs draw above it
             .children(dialog::backdrop(window, cx))
             .child(icon_cache::frame_marker());
@@ -141,9 +297,28 @@ fn show_startup_dialogs(window: &mut Window, cx: &mut Context<Shell>) {
     .detach();
 }
 
-/// Switches the shell to `id` from anywhere in the app. The page is created fresh.
-pub fn navigate(id: PageId, window: &mut Window, cx: &mut App) {
+fn with_shell(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>)) {
     let Some(Some(root)) = window.root::<Root>() else { return };
     let Ok(shell) = root.read(cx).view().clone().downcast::<Shell>() else { return };
-    shell.update(cx, |shell, cx| shell.set_active(id, window, cx));
+    shell.update(cx, |shell, cx| f(shell, window, cx));
+}
+
+/// Switches the shell to `id` from anywhere in the app. The page is created fresh.
+pub fn navigate(id: PageId, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| shell.set_active(id, window, cx));
+}
+
+/// Toggles the Daru companion rail (no-op when signed out).
+pub fn toggle_chat(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| shell.toggle_chat(window, cx));
+}
+
+/// Closes the Daru companion rail if open.
+pub fn close_chat(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, _, cx| shell.close_chat(cx));
+}
+
+/// Opens the Daru companion rail with an explicit context and optional prompt (no-op when signed out).
+pub fn open_chat_with_context(context: ChatContext, prompt: Option<String>, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| shell.open_chat_with_context(context, prompt, window, cx));
 }

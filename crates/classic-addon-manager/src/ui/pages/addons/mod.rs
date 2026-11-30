@@ -19,13 +19,18 @@ use gpui_kit::{
     Window, div, list, px,
 };
 
+pub(crate) use self::catalog::{ALL_TAG, catalog};
+pub(crate) use self::dialog::RemoteAddonDialog;
+
 use self::{
-    catalog::{CatalogState, catalog},
-    dialog::RemoteAddonDialog,
+    catalog::CatalogState,
     list::{RetryHandler, Row, Snapshot, grid_columns, render_row, rows as build_rows, static_view},
     toolbar::AddonsToolbar,
 };
-use crate::{state, ui::shell::titlebar};
+use crate::{
+    state,
+    ui::shell::{self, DockedChatWidth, titlebar},
+};
 
 /// Width of the app's sidebar, which sits next to the page.
 const SIDEBAR_WIDTH: f32 = 220.0;
@@ -81,6 +86,7 @@ impl AddonsPage {
         titlebar::set_slot(cx, toolbar.clone());
         cx.observe(&catalog, |_, _, cx| cx.notify()).detach();
         cx.observe(&state::preferences(cx), |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<DockedChatWidth>(|_, cx| cx.notify()).detach();
         // Fetch the catalog unless it is recent enough
         state::catalog::ensure(cx);
         // Measure every row on the first layout after a reset (cheap for ~100 rows) so the scrollbar thumb reflects the
@@ -97,11 +103,13 @@ impl Render for AddonsPage {
         let prefs = state::preferences(cx).read(cx);
         let (view_mode, sort) = (prefs.addon_view_mode, prefs.addon_sort);
 
-        // Content width: the page area (window minus sidebar) capped by `container_max_width`, minus 16 px of padding
-        // on each side. The grid column count follows from it.
+        // Content width: the page area (window minus sidebar and any docked Daru rail) capped by
+        // `container_max_width`, minus 16 px of padding on each side. The grid column count follows from it.
         let viewport: f32 = window_area(window).size.width.into();
-        let page_width = (viewport - SIDEBAR_WIDTH).max(0.0);
-        let container = container_max_width(viewport).map_or(page_width, |max| page_width.min(max));
+        let docked = shell::docked_chat_width(cx);
+        let page_width = (viewport - SIDEBAR_WIDTH - docked).max(0.0);
+        let container_bp = container_max_width(page_width + SIDEBAR_WIDTH);
+        let container = container_bp.map_or(page_width, |max| page_width.min(max));
         let cols = grid_columns((container - 32.0).max(0.0));
 
         let on_open: item::OpenHandler = Rc::new(RemoteAddonDialog::open);
@@ -131,17 +139,11 @@ impl Render for AddonsPage {
                 .flex_col()
                 .size_full()
                 .min_h_0()
-                .child(
-                    ScrollArea::new("addons-scroll").flex_1().min_h_0().child(
-                        div().flex().justify_center().w_full().child(
-                            div()
-                                .w_full()
-                                .when_some(container_max_width(viewport), |d, max| d.max_w(px(max)))
-                                .px(px(16.0))
-                                .child(content),
-                        ),
+                .child(ScrollArea::new("addons-scroll").flex_1().min_h_0().child(
+                    div().flex().justify_center().w_full().child(
+                        div().w_full().when_some(container_bp, |d, max| d.max_w(px(max))).px(px(16.0)).child(content),
                     ),
-                )
+                ))
                 .into_any_element();
         }
 
@@ -150,7 +152,7 @@ impl Render for AddonsPage {
         let fresh = self.view.as_ref().is_some_and(|v| {
             v.rev == state.rev && v.view_mode == view_mode && v.sort == sort && v.cols == cols && v.indices == indices
         });
-        let width_changed = self.view.as_ref().is_some_and(|v| v.viewport != viewport);
+        let width_changed = self.view.as_ref().is_some_and(|v| v.viewport != page_width);
         if !fresh {
             let snapshot = Rc::new(Snapshot::build(state, &indices, sort));
             let rows = Rc::new(build_rows(&snapshot, view_mode, cols));
@@ -161,9 +163,10 @@ impl Render for AddonsPage {
             } else if width_changed {
                 remeasure(&self.list_state, rows.len());
             }
-            self.view = Some(ListView { rev: state.rev, indices, view_mode, sort, cols, viewport, snapshot, rows });
+            self.view =
+                Some(ListView { rev: state.rev, indices, view_mode, sort, cols, viewport: page_width, snapshot, rows });
         } else if width_changed && let Some(v) = self.view.as_mut() {
-            v.viewport = viewport;
+            v.viewport = page_width;
             remeasure(&self.list_state, v.rows.len());
         }
         let view = self.view.as_ref().expect("list view was just built");
@@ -192,7 +195,7 @@ impl Render for AddonsPage {
                             div()
                                 .w_full()
                                 .h_full()
-                                .when_some(container_max_width(viewport), |d, max| d.max_w(px(max)))
+                                .when_some(container_bp, |d, max| d.max_w(px(max)))
                                 .px(px(16.0))
                                 .child(fade_in(div().size_full().child(rows_list), key, VIEW_FADE_DURATION)),
                         ),
