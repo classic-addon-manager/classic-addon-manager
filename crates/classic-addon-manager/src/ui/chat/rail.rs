@@ -942,11 +942,7 @@ impl AiChatRail {
                             .variant(if has_update { ButtonVariant::Outline } else { ButtonVariant::Ghost })
                             .size(ButtonSize::Sm)
                             .label(action_label)
-                            .on_click(move |_, window, cx| {
-                                let model = dashboard::model(cx);
-                                model.update(cx, |m, cx| m.set_selected(Some(addon_for_click.clone()), cx));
-                                shell::navigate(PageId::Dashboard, window, cx);
-                            }),
+                            .on_click(move |_, window, cx| dashboard::inspect(addon_for_click.clone(), window, cx)),
                     )
                     .test_support()
                     .into_any_element()

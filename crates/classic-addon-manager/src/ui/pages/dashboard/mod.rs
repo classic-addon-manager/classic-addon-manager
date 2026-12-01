@@ -18,7 +18,10 @@ use std::{
     time::Duration,
 };
 
-use cam_core::{addon::Addon, api::Release};
+use cam_core::{
+    addon::{self, Addon},
+    api::Release,
+};
 use cam_ui::{
     anim::{fade_in, fade_slide_in},
     components::{Button, ButtonVariant, EmptyState, EmptyTone, ScrollArea, spinner},
@@ -213,6 +216,24 @@ impl DashboardPage {
                     .label("Install ZIP")
                     .on_click(|_, _, cx| install_zip::pick_and_install(cx)),
             )
+    }
+}
+
+/// Selects the installed addon `addon` on the dashboard and, when it has an update, opens the update dialog with that
+/// update's release notes. The update is looked up at call time, so an addon updated since the caller drew stays
+/// on its details.
+pub(crate) fn inspect(addon: Addon, window: &mut Window, cx: &mut App) {
+    let target = {
+        let store = state::addons(cx).read(cx);
+        store.installed_addons.iter().find(|a| a.name == addon.name).and_then(|installed| {
+            let release = store.latest_releases.get(&installed.name)?;
+            addon::has_update(installed, release).then(|| (installed.clone(), release.clone()))
+        })
+    };
+    model(cx).update(cx, |m, cx| m.set_selected(Some(addon), cx));
+    shell::navigate(PageId::Dashboard, window, cx);
+    if let Some((installed, release)) = target {
+        update_dialog::open(installed, release, window, cx);
     }
 }
 
