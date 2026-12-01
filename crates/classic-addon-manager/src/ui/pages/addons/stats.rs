@@ -229,7 +229,6 @@ pub fn action_button(
             .items_center()
             .h(px(height))
             .gap(px(if compact { 4.0 } else { 6.0 }))
-            .when(!compact, |d| d.px(px(8.0)))
             .text_size(px(text_size))
             .line_height(px(line_height))
             .font_weight(FontWeight::MEDIUM)
@@ -307,41 +306,25 @@ pub fn action_button(
 // warning icon
 // ---------------------------------------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum WarningStyle {
-    /// Labelled amber "CAUTION" chip (list rows).
-    Chip,
-    /// Bare 14px icon (grid cards).
-    Compact,
-}
-
-/// Amber warning triangle with the warning text as a tooltip. Swallows clicks so the row does not open.
-pub fn warning_icon(warning: Option<&str>, style: WarningStyle, id: gpui_kit::ElementId) -> Option<impl IntoElement> {
+/// Compact tinted amber warning badge with the full warning text as a hover tooltip.
+/// Swallows clicks so clicking the badge does not open the addon row/card.
+pub fn warning_icon(warning: Option<&str>, id: gpui_kit::ElementId) -> Option<impl IntoElement> {
     let warning = warning.filter(|w| !w.is_empty())?;
     let amber = tw(Tw::Amber, 500);
-    let trigger = match style {
-        WarningStyle::Chip => div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(4.0))
-            .rounded(cam_ui::theme::radius::SM)
-            .bg(alpha(amber, 0.15))
-            .px(px(6.0))
-            .py(px(2.0))
-            .text_size(px(10.0))
-            .line_height(px(10.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(amber)
-            .child(Icon::new(icons::TRIANGLE_ALERT).size(px(10.0)))
-            .child("CAUTION"),
-        WarningStyle::Compact => {
-            div().flex_none().text_color(amber).child(Icon::new(icons::TRIANGLE_ALERT).size(px(14.0)))
-        }
-    }
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    Some(Tooltip::new(warning.to_string()).id(id).max_width(px(320.0)).side(Side::Top).flex_none().child(trigger))
+    let trigger = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(cam_ui::theme::radius::SM)
+        .bg(alpha(amber, 0.15))
+        .px(px(5.0))
+        .py(px(3.0))
+        .text_color(amber)
+        .child(Icon::new(icons::TRIANGLE_ALERT).size(px(12.0)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    Some(Tooltip::new(warning.to_owned()).id(id).max_width(px(320.0)).side(Side::Top).flex_none().child(trigger))
 }
 
 #[cfg(test)]

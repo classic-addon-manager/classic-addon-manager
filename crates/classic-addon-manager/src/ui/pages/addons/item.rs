@@ -17,7 +17,7 @@ use gpui_kit::{
     px, relative,
 };
 
-use super::stats::{WarningStyle, action_button, download_meter, like_ring, tag_dots, warning_icon};
+use super::stats::{action_button, download_meter, like_ring, tag_dots, warning_icon};
 use crate::{
     state::{catalog::CatalogEntry, queries},
     ui::{
@@ -34,32 +34,35 @@ const PREFETCH_DELAY: Duration = Duration::from_millis(150);
 
 /// List column widths: icon, name (takes the remaining width), tags, downloads, liked, action.
 pub const COL_ICON: f32 = 40.0;
-pub const COL_TAGS: f32 = 176.0;
+pub const COL_TAGS: f32 = 152.0;
 pub const COL_DOWNLOADS: f32 = 76.0;
-pub const COL_LIKED: f32 = 56.0;
-pub const COL_ACTION: f32 = 92.0;
-pub const COL_GAP: f32 = 14.0;
+pub const COL_LIKED: f32 = 52.0;
+pub const COL_ACTION: f32 = 80.0;
+pub const COL_GAP: f32 = 12.0;
 
 struct PrefetchTimer(Option<Task<()>>);
 
 #[derive(IntoElement)]
 pub struct RemoteAddon {
     manifest: CatalogEntry,
-    installed: bool,
     max_downloads: i64,
-    variant: AddonViewMode,
     on_open: OpenHandler,
+    variant: AddonViewMode,
+    installed: bool,
+    /// Only show the inline "NEW" pill when the list is not already grouped under a "New" section.
+    show_new_badge: bool,
 }
 
 impl RemoteAddon {
     pub fn new(
         manifest: CatalogEntry,
         installed: bool,
+        show_new_badge: bool,
         max_downloads: i64,
         variant: AddonViewMode,
         on_open: OpenHandler,
     ) -> Self {
-        Self { manifest, installed, max_downloads, variant, on_open }
+        Self { manifest, max_downloads, on_open, variant, installed, show_new_badge }
     }
 }
 
@@ -139,7 +142,7 @@ impl RenderOnce for RemoteAddon {
         let manifest = self.manifest;
         let group: SharedString = format!("addon-item-{}", manifest.name).into();
         let id: ElementId = ElementId::Name(group.clone());
-        let is_new = is_new_addon(manifest.added_at);
+        let is_new = self.show_new_badge && is_new_addon(manifest.added_at);
 
         let prefetch = window.use_keyed_state((id.clone(), "prefetch"), cx, |_, _| PrefetchTimer(None));
         // `None` until first hovered, so the action button renders statically instead of animating a collapse.
@@ -214,13 +217,12 @@ impl RenderOnce for RemoteAddon {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(px(6.0))
                                     .min_w_0()
                                     .child(alias)
                                     .when(is_new, |d| d.child(new_badge(&t)))
                                     .children(warning_icon(
                                         manifest.warning.as_deref(),
-                                        WarningStyle::Chip,
                                         (id.clone(), "warning").into(),
                                     )),
                             )
@@ -299,7 +301,6 @@ impl RenderOnce for RemoteAddon {
                                             .when(is_new, |d| d.child(new_badge(&t)))
                                             .children(warning_icon(
                                                 manifest.warning.as_deref(),
-                                                WarningStyle::Compact,
                                                 (id.clone(), "warning").into(),
                                             )),
                                     )
@@ -405,7 +406,7 @@ pub fn list_header(sort: AddonSort, t: &Tokens) -> impl IntoElement {
                         .top_0()
                         .bottom_0()
                         .left(relative(1.0))
-                        .pl(px(3.0))
+                        .pl(px(2.0))
                         .flex()
                         .items_center()
                         .cursor_pointer()

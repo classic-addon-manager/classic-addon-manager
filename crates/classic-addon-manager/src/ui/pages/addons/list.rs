@@ -417,11 +417,19 @@ pub fn render_row(
     cx: &mut App,
 ) -> AnyElement {
     let t = cx.tokens();
+    let show_new_badge = snapshot.sort != AddonSort::Default;
     let cell = |i: usize| {
         let a = snapshot.items[i];
         let entry = snapshot.catalog.entry(a.source_index);
-        RemoteAddon::new(entry, a.is_installed, snapshot.catalog.max_downloads(), view_mode, on_open.clone())
-            .into_any_element()
+        RemoteAddon::new(
+            entry,
+            a.is_installed,
+            show_new_badge,
+            snapshot.catalog.max_downloads(),
+            view_mode,
+            on_open.clone(),
+        )
+        .into_any_element()
     };
     let row_el = div().w_full();
     match row {
