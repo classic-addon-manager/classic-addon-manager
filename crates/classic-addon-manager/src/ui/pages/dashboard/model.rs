@@ -19,6 +19,8 @@ pub struct DashboardModel {
     pub selected: Option<Addon>,
     /// Text typed into the toolbar search box.
     pub search_query: String,
+    /// When true, only addons with an available update are listed.
+    pub updates_only: bool,
 }
 
 struct ModelGlobal(Entity<DashboardModel>);
@@ -49,21 +51,24 @@ pub struct ListedAddon {
     pub has_update: bool,
 }
 
-/// Keeps the addons matching the search text in name, alias, description or author, then sorts them: addons with an
-/// update first, then by name.
+/// Keeps the addons matching the search text in name, alias, description or author (and, when `updates_only` is set,
+/// only those with an available update), then sorts them: addons with an update first, then by name.
 pub fn filtered_addons(
     installed: &[Addon],
     releases: &HashMap<String, Release>,
     search_query: &str,
+    updates_only: bool,
 ) -> Vec<ListedAddon> {
     let search = AddonSearch::new(search_query);
     let mut listed: Vec<ListedAddon> = installed
         .iter()
         .enumerate()
-        .filter(|(_, a)| search.matches(&a.name, &a.alias, &a.description, &a.author))
-        .map(|(index, a)| ListedAddon {
-            index,
-            has_update: releases.get(&a.name).is_some_and(|r| addon::has_update(a, r)),
+        .filter_map(|(index, a)| {
+            if !search.matches(&a.name, &a.alias, &a.description, &a.author) {
+                return None;
+            }
+            let has_update = releases.get(&a.name).is_some_and(|r| addon::has_update(a, r));
+            (!updates_only || has_update).then_some(ListedAddon { index, has_update })
         })
         .collect();
     listed.sort_by(|a, b| {
@@ -115,8 +120,16 @@ mod tests {
         }
     }
 
-    fn listed_names<'a>(installed: &'a [Addon], releases: &HashMap<String, Release>, query: &str) -> Vec<&'a str> {
-        filtered_addons(installed, releases, query).iter().map(|l| installed[l.index].name.as_str()).collect()
+    fn listed_names<'a>(
+        installed: &'a [Addon],
+        releases: &HashMap<String, Release>,
+        query: &str,
+        updates_only: bool,
+    ) -> Vec<&'a str> {
+        filtered_addons(installed, releases, query, updates_only)
+            .iter()
+            .map(|l| installed[l.index].name.as_str())
+            .collect()
     }
 
     #[test]
@@ -126,9 +139,22 @@ mod tests {
         let mut releases = HashMap::new();
         releases.insert("zeta".to_string(), release("2"));
         releases.insert("alpha".to_string(), release("1"));
-        assert_eq!(listed_names(&installed, &releases, ""), ["zeta", "alpha", "mid"]);
-        let flags: Vec<_> = filtered_addons(&installed, &releases, "").iter().map(|l| l.has_update).collect();
+        assert_eq!(listed_names(&installed, &releases, "", false), ["zeta", "alpha", "mid"]);
+        let flags: Vec<_> = filtered_addons(&installed, &releases, "", false).iter().map(|l| l.has_update).collect();
         assert_eq!(flags, [true, false, false]);
+    }
+
+    #[test]
+    fn updates_only_filters_to_pending_updates() {
+        let installed =
+            vec![addon("zeta", "Zeta", true, "1"), addon("alpha", "Alpha", true, "1"), addon("beta", "Beta", true, "1")];
+        let mut releases = HashMap::new();
+        releases.insert("zeta".to_string(), release("2"));
+        releases.insert("alpha".to_string(), release("2"));
+        releases.insert("beta".to_string(), release("1"));
+        assert_eq!(listed_names(&installed, &releases, "", true), ["alpha", "zeta"]);
+        assert_eq!(listed_names(&installed, &releases, "zet", true), ["zeta"]);
+        assert!(listed_names(&installed, &releases, "beta", true).is_empty());
     }
 
     #[test]
@@ -136,7 +162,7 @@ mod tests {
         let installed = vec![addon("b", "B", false, ""), addon("a", "A", true, "1")];
         let mut releases = HashMap::new();
         releases.insert("b".to_string(), release("9"));
-        assert_eq!(listed_names(&installed, &releases, ""), ["a", "b"]);
+        assert_eq!(listed_names(&installed, &releases, "", false), ["a", "b"]);
     }
 
     #[test]
@@ -144,12 +170,12 @@ mod tests {
         let mut installed = vec![addon("dbm", "Deadly Boss Mods", true, "1"), addon("bag", "Bagnon", true, "1")];
         installed[1].author = "Tuller".into();
         let r = HashMap::new();
-        assert_eq!(listed_names(&installed, &r, "DEADLY"), ["dbm"]);
-        assert_eq!(listed_names(&installed, &r, "bag"), ["bag"]);
-        assert_eq!(listed_names(&installed, &r, "desc of").len(), 2);
-        assert_eq!(listed_names(&installed, &r, "tuller"), ["bag"]);
-        assert_eq!(listed_names(&installed, &r, "   ").len(), 2);
-        assert!(listed_names(&installed, &r, "nothing").is_empty());
+        assert_eq!(listed_names(&installed, &r, "DEADLY", false), ["dbm"]);
+        assert_eq!(listed_names(&installed, &r, "bag", false), ["bag"]);
+        assert_eq!(listed_names(&installed, &r, "desc of", false).len(), 2);
+        assert_eq!(listed_names(&installed, &r, "tuller", false), ["bag"]);
+        assert_eq!(listed_names(&installed, &r, "   ", false).len(), 2);
+        assert!(listed_names(&installed, &r, "nothing", false).is_empty());
     }
 
     #[test]

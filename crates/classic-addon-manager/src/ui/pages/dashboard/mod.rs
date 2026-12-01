@@ -69,6 +69,7 @@ struct ListOrder {
     /// allocation it points to stays reserved, so its address can't be reused by a later map.
     releases: Weak<HashMap<String, Release>>,
     query: String,
+    updates_only: bool,
     rows: Vec<Row>,
 }
 
@@ -79,24 +80,38 @@ struct Row {
 }
 
 impl ListOrder {
-    fn new(installed: Arc<Vec<Addon>>, releases: Arc<HashMap<String, Release>>, query: &str) -> Self {
-        let rows = filtered_addons(&installed, &releases, query)
+    fn new(
+        installed: Arc<Vec<Addon>>,
+        releases: Arc<HashMap<String, Release>>,
+        query: &str,
+        updates_only: bool,
+    ) -> Self {
+        let rows = filtered_addons(&installed, &releases, query, updates_only)
             .into_iter()
             .map(|listed| Row { listed, id: SharedString::from(format!("addon-{}", installed[listed.index].name)) })
             .collect();
-        Self { installed, releases: Arc::downgrade(&releases), query: query.to_owned(), rows }
+        Self { installed, releases: Arc::downgrade(&releases), query: query.to_owned(), updates_only, rows }
     }
 
-    fn is_for(&self, installed: &Arc<Vec<Addon>>, releases: &Arc<HashMap<String, Release>>, query: &str) -> bool {
+    fn is_for(
+        &self,
+        installed: &Arc<Vec<Addon>>,
+        releases: &Arc<HashMap<String, Release>>,
+        query: &str,
+        updates_only: bool,
+    ) -> bool {
         Arc::ptr_eq(&self.installed, installed)
             && ptr::eq(self.releases.as_ptr(), Arc::as_ptr(releases))
             && self.query == query
+            && self.updates_only == updates_only
     }
 
     /// True when both list the same addons, perhaps in another order: which addons are listed follows from the
-    /// installed list and the search text alone.
+    /// installed list, the search text and the updates filter.
     fn lists_same_addons(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.installed, &other.installed) && self.query == other.query
+        Arc::ptr_eq(&self.installed, &other.installed)
+            && self.query == other.query
+            && self.updates_only == other.updates_only
     }
 
     fn addon(&self, row: &Row) -> &Addon {
@@ -113,7 +128,10 @@ impl DashboardPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let model = model(cx);
         let addons = state::addons(cx);
-        model.update(cx, |m, _| m.search_query.clear());
+        model.update(cx, |m, _| {
+            m.search_query.clear();
+            m.updates_only = false;
+        });
 
         cx.observe(&addons, |_, _, cx| cx.notify()).detach();
         cx.observe(&state::catalog(cx), |_, _, cx| cx.notify()).detach();
@@ -265,9 +283,14 @@ impl Render for DashboardPage {
             return div().size_full().child(self.loading_view(cx)).into_any_element();
         }
 
-        let (installed, releases, checking) = {
+        let (installed, releases, checking, updates_count) = {
             let store = self.addons.read(cx);
-            (store.installed_addons.clone(), store.latest_releases.clone(), store.is_checking_for_updates)
+            (
+                store.installed_addons.clone(),
+                store.latest_releases.clone(),
+                store.is_checking_for_updates,
+                store.updates_available_count,
+            )
         };
 
         if installed.is_empty() {
@@ -284,10 +307,19 @@ impl Render for DashboardPage {
             .into_any_element();
         }
 
-        // Reorder only when the installed list, the releases or the search text changed since the last draw
-        let query = self.model.read(cx).search_query.as_str();
-        let previous = (!self.order.is_for(&installed, &releases, query))
-            .then(|| mem::replace(&mut self.order, ListOrder::new(installed, releases, query)));
+        // Clear the updates filter automatically once no updates remain so the user isn't left on an empty list.
+        if updates_count == 0 && self.model.read(cx).updates_only {
+            self.model.update(cx, |m, _| m.updates_only = false);
+        }
+
+        // Reorder only when the installed list, the releases, the search text or the updates filter changed since the
+        // last draw.
+        let (query, updates_only) = {
+            let m = self.model.read(cx);
+            (m.search_query.as_str(), m.updates_only)
+        };
+        let previous = (!self.order.is_for(&installed, &releases, query, updates_only))
+            .then(|| mem::replace(&mut self.order, ListOrder::new(installed, releases, query, updates_only)));
         // Rows missing from the previous list fade in, unless that list was empty
         let previous_names: Option<HashSet<&str>> = previous
             .as_ref()
