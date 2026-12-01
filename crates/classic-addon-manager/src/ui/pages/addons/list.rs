@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use super::{
     catalog::{AddonListItem, CatalogState},
-    item::{COL_ACTION, COL_DOWNLOADS, COL_GAP, COL_ICON, COL_LIKED, COL_TAGS, OpenHandler, RemoteAddon, list_header},
+    item::{COL_ACTION, COL_DOWNLOADS, COL_GAP, COL_ICON, COL_LIKED, OpenHandler, RemoteAddon, list_header},
 };
 use crate::{
     state::catalog::Catalog,
@@ -28,6 +28,14 @@ use crate::{
 };
 
 pub type RetryHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Viewport-derived layout inputs shared by the list rows, header and skeletons.
+#[derive(Clone, Copy)]
+pub struct ListLayout {
+    pub view_mode: AddonViewMode,
+    pub cols: usize,
+    pub tags_width: f32,
+}
 
 /// Narrowest a grid card may get: the stats footer needs this much room next to "Installed".
 pub const GRID_MIN_COL: f32 = 220.0;
@@ -156,7 +164,7 @@ fn skeleton_card(t: &Tokens) -> impl IntoElement {
 }
 
 /// Placeholder row shown in the list view while the catalog loads.
-fn skeleton_row() -> impl IntoElement {
+fn skeleton_row(tags_width: f32) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -175,7 +183,7 @@ fn skeleton_row() -> impl IntoElement {
                 .child(Skeleton::new().h(px(16.0)).w(px(160.0)))
                 .child(Skeleton::new().h(px(12.0)).w(px(256.0)).max_w_full()),
         )
-        .child(div().flex_none().w(px(COL_TAGS)).child(Skeleton::new().h(px(12.0)).w(px(112.0))))
+        .child(div().flex_none().w(px(tags_width)).child(Skeleton::new().h(px(12.0)).w(px(112.0))))
         .child(
             div().flex().flex_none().justify_end().w(px(COL_DOWNLOADS)).child(Skeleton::new().h(px(12.0)).w(px(48.0))),
         )
@@ -234,26 +242,25 @@ fn banner_el(err: &str, on_retry: &RetryHandler, t: &Tokens) -> AnyElement {
 pub fn static_view(
     state: &CatalogState,
     filtered_empty: bool,
-    view_mode: AddonViewMode,
+    layout: ListLayout,
     sort: AddonSort,
-    cols: usize,
     on_retry: &RetryHandler,
     t: &Tokens,
 ) -> Option<AnyElement> {
     if !state.is_ready {
-        let skeletons = (0..7).map(|_| match view_mode {
+        let skeletons = (0..7).map(|_| match layout.view_mode {
             AddonViewMode::Grid => skeleton_card(t).into_any_element(),
-            AddonViewMode::List => skeleton_row().into_any_element(),
+            AddonViewMode::List => skeleton_row(layout.tags_width).into_any_element(),
         });
-        return Some(match view_mode {
+        return Some(match layout.view_mode {
             AddonViewMode::Grid => {
-                div().flex().flex_col().py(px(16.0)).child(grid_group(skeletons.collect(), cols)).into_any_element()
+                div().flex().flex_col().py(px(16.0)).child(grid_group(skeletons.collect(), layout.cols)).into_any_element()
             }
             AddonViewMode::List => div()
                 .flex()
                 .flex_col()
                 .py(px(16.0))
-                .child(list_header(sort, t))
+                .child(list_header(sort, layout.tags_width, t))
                 .child(list_group(skeletons.collect(), t))
                 .into_any_element(),
         });
@@ -410,8 +417,7 @@ pub fn rows(snapshot: &Snapshot, view_mode: AddonViewMode, cols: usize) -> Vec<R
 pub fn render_row(
     row: Row,
     snapshot: &Snapshot,
-    view_mode: AddonViewMode,
-    cols: usize,
+    layout: ListLayout,
     on_open: &OpenHandler,
     on_retry: &RetryHandler,
     cx: &mut App,
@@ -426,7 +432,8 @@ pub fn render_row(
             a.is_installed,
             show_new_badge,
             snapshot.catalog.max_downloads(),
-            view_mode,
+            layout.tags_width,
+            layout.view_mode,
             on_open.clone(),
         )
         .into_any_element()
@@ -435,9 +442,9 @@ pub fn render_row(
     match row {
         Row::Spacer => row_el.h(px(16.0)),
         Row::Banner => row_el.pt(px(16.0)).children(snapshot.banner.as_deref().map(|err| banner_el(err, on_retry, &t))),
-        Row::ListHeader => row_el.child(list_header(snapshot.sort, &t)),
+        Row::ListHeader => row_el.child(list_header(snapshot.sort, layout.tags_width, &t)),
         Row::Label(section) => {
-            let (mx, mb, mt) = match (view_mode, section) {
+            let (mx, mb, mt) = match (layout.view_mode, section) {
                 (AddonViewMode::Grid, Section::Other) => (0.0, 10.0, 20.0),
                 (AddonViewMode::Grid, _) => (0.0, 10.0, 0.0),
                 (AddonViewMode::List, _) => (12.0, 6.0, 12.0),
@@ -467,7 +474,7 @@ pub fn render_row(
         Row::Grid { start, end, last } => row_el.when(!last, |d| d.pb(px(GRID_GAP))).child(
             div()
                 .grid()
-                .grid_cols(cols as u16)
+                .grid_cols(layout.cols as u16)
                 .gap(px(GRID_GAP))
                 .children((start..end).map(|i| div().min_w_0().child(cell(i)))),
         ),

@@ -24,7 +24,7 @@ pub(crate) use self::dialog::RemoteAddonDialog;
 
 use self::{
     catalog::CatalogState,
-    list::{RetryHandler, Row, Snapshot, grid_columns, render_row, rows as build_rows, static_view},
+    list::{ListLayout, RetryHandler, Row, Snapshot, grid_columns, render_row, rows as build_rows, static_view},
     toolbar::AddonsToolbar,
 };
 use crate::{
@@ -110,7 +110,9 @@ impl Render for AddonsPage {
         let page_width = (viewport - SIDEBAR_WIDTH - docked).max(0.0);
         let container_bp = container_max_width(page_width + SIDEBAR_WIDTH);
         let container = container_bp.map_or(page_width, |max| page_width.min(max));
-        let cols = grid_columns((container - 32.0).max(0.0));
+        let content_width = (container - 32.0).max(0.0);
+        let cols = grid_columns(content_width);
+        let layout = ListLayout { view_mode, cols, tags_width: item::tags_col_width(content_width) };
 
         let on_open: item::OpenHandler = Rc::new(RemoteAddonDialog::open);
         let on_retry: RetryHandler = Rc::new(|_, cx| state::catalog::refresh(cx).detach());
@@ -133,7 +135,7 @@ impl Render for AddonsPage {
         let indices = self.filtered.insert(filtered).indices.clone();
 
         // skeletons / error / "no addons": small, not worth virtualizing
-        if let Some(content) = static_view(state, indices.is_empty(), view_mode, sort, cols, &on_retry, &t) {
+        if let Some(content) = static_view(state, indices.is_empty(), layout, sort, &on_retry, &t) {
             return div()
                 .flex()
                 .flex_col()
@@ -173,7 +175,7 @@ impl Render for AddonsPage {
         let (snapshot, rows) = (view.snapshot.clone(), view.rows.clone());
 
         let rows_list = list(self.list_state.clone(), move |ix, _window, cx| {
-            render_row(rows[ix], &snapshot, view_mode, cols, &on_open, &on_retry, cx)
+            render_row(rows[ix], &snapshot, layout, &on_open, &on_retry, cx)
         })
         .size_full();
         let key = ElementId::from(("addon-list", view_mode as usize));
@@ -230,5 +232,12 @@ mod tests {
         assert_eq!(grid_columns(451.0), 1);
         assert_eq!(grid_columns(452.0), 2);
         assert_eq!(grid_columns(0.0), 1);
+    }
+
+    #[test]
+    fn tags_column_scales_with_list_width() {
+        assert_eq!(item::tags_col_width(500.0), item::COL_TAGS_MIN);
+        assert_eq!(item::tags_col_width(736.0), 184.0);
+        assert_eq!(item::tags_col_width(1200.0), item::COL_TAGS_MAX);
     }
 }

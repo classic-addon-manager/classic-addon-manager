@@ -32,13 +32,21 @@ pub type OpenHandler = Rc<dyn Fn(AddonManifest, &mut Window, &mut App)>;
 /// Wait briefly so sweeping the pointer down the list does not prefetch every row it crosses.
 const PREFETCH_DELAY: Duration = Duration::from_millis(150);
 
-/// List column widths: icon, name (takes the remaining width), tags, downloads, liked, action.
+/// List column widths: icon, name (takes the remaining width), tags (responsive via [`tags_col_width`]),
+/// downloads, liked, action.
 pub const COL_ICON: f32 = 40.0;
-pub const COL_TAGS: f32 = 152.0;
+pub const COL_TAGS_MIN: f32 = 152.0;
+pub const COL_TAGS_MAX: f32 = 240.0;
 pub const COL_DOWNLOADS: f32 = 76.0;
 pub const COL_LIKED: f32 = 52.0;
 pub const COL_ACTION: f32 = 80.0;
 pub const COL_GAP: f32 = 12.0;
+
+/// Responsive width for the list's `TAGS` column: stays compact on narrow windows so addon names keep priority, and
+/// expands up to [`COL_TAGS_MAX`] as the list widens so multi-tag rows don't clip.
+pub fn tags_col_width(content_width: f32) -> f32 {
+    (content_width * 0.25).round().clamp(COL_TAGS_MIN, COL_TAGS_MAX)
+}
 
 struct PrefetchTimer(Option<Task<()>>);
 
@@ -47,6 +55,7 @@ pub struct RemoteAddon {
     manifest: CatalogEntry,
     max_downloads: i64,
     on_open: OpenHandler,
+    tags_width: f32,
     variant: AddonViewMode,
     installed: bool,
     /// Only show the inline "NEW" pill when the list is not already grouped under a "New" section.
@@ -59,10 +68,11 @@ impl RemoteAddon {
         installed: bool,
         show_new_badge: bool,
         max_downloads: i64,
+        tags_width: f32,
         variant: AddonViewMode,
         on_open: OpenHandler,
     ) -> Self {
-        Self { manifest, max_downloads, on_open, variant, installed, show_new_badge }
+        Self { manifest, max_downloads, on_open, tags_width, variant, installed, show_new_badge }
     }
 }
 
@@ -228,7 +238,7 @@ impl RenderOnce for RemoteAddon {
                             )
                             .child(author_line(&manifest, &t)),
                     )
-                    .child(div().flex_none().w(px(COL_TAGS)).min_w_0().overflow_hidden().children(tag_dots(
+                    .child(div().flex_none().w(px(self.tags_width)).min_w_0().overflow_hidden().children(tag_dots(
                         &manifest.tags,
                         3,
                         &t,
@@ -374,7 +384,7 @@ impl RenderOnce for RemoteAddon {
 /// one is highlighted with its direction arrow and flips direction when clicked again. Nothing moves when the order
 /// changes: the weight stays the same (bold widens the glyphs) and the arrow hangs into the column gap after the
 /// label (COL_GAP fits it), so the right-aligned labels keep their place.
-pub fn list_header(sort: AddonSort, t: &Tokens) -> impl IntoElement {
+pub fn list_header(sort: AddonSort, tags_width: f32, t: &Tokens) -> impl IntoElement {
     let muted = alpha(t.muted_foreground, 0.7);
     let (primary, foreground) = (t.primary, t.foreground);
     let cap = |label: &'static str| {
@@ -423,7 +433,7 @@ pub fn list_header(sort: AddonSort, t: &Tokens) -> impl IntoElement {
         .pb(px(4.0))
         .child(div().flex_none().w(px(COL_ICON)))
         .child(div().flex().flex_1().min_w_0().child(sortable("addons-sort-name", "Addon", AddonSortKey::Name)))
-        .child(cap("Tags").flex_none().w(px(COL_TAGS)))
+        .child(cap("Tags").flex_none().w(px(tags_width)))
         .child(div().flex().flex_none().w(px(COL_DOWNLOADS)).justify_end().child(sortable(
             "addons-sort-downloads",
             "Downloads",
