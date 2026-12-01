@@ -2,15 +2,16 @@
 //! the title bar.
 use cam_ui::{
     components::{
-        Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Input, InputState, Tooltip, on_input_settled, spinner,
-        text_input,
+        Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Input, InputState, Side, Tooltip, on_input_focus,
+        on_input_settled, spinner, text_input,
     },
     icons,
     theme::{TokensExt, alpha},
 };
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px,
+    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement, Render,
+    SharedString, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::{install_zip, model::DashboardModel};
@@ -37,16 +38,18 @@ impl DashboardToolbar {
                 cx.notify();
             });
         });
+        on_input_focus(&search, window, cx, |_, _, _, cx| cx.notify());
         Self { search, model, addons }
     }
 }
 
 impl Render for DashboardToolbar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let store = self.addons.read(cx);
         let (updates, checking) = (store.updates_available_count, store.is_checking_for_updates);
         let installing = store.is_installing_zip();
+        let search_focused = !checking && self.search.read(cx).focus_handle(cx).is_focused(window);
         let addons = self.addons.clone();
 
         let refresh_icon = if checking {
@@ -72,7 +75,8 @@ impl Render for DashboardToolbar {
                     .relative()
                     .min_w_0()
                     .flex_1()
-                    .child(Input::search(&self.search).cleanable(true).disabled(checking)),
+                    .when(search_focused, |d| d.on_mouse_down_out(|_, window, cx| window.blur(cx)))
+                    .child(Input::search(&self.search).cleanable(true).disabled(checking).h(px(32.0)).w_full()),
             )
             .child(
                 div()
@@ -87,17 +91,18 @@ impl Render for DashboardToolbar {
                             .items_center()
                             .gap_2()
                             .child(
-                                Button::new("refresh")
-                                    .variant(ButtonVariant::Outline)
-                                    .size(ButtonSize::Sm)
-                                    .has_icon(true)
-                                    .disabled(checking)
-                                    .h(px(32.0))
-                                    .child(refresh_icon)
-                                    .child("Refresh")
-                                    .on_click(move |_, _, cx| {
-                                        addons.update(cx, |s, cx| s.perform_bulk_update_check(cx))
-                                    }),
+                                Tooltip::new("Refresh").side(Side::Bottom).child(
+                                    Button::new("refresh")
+                                        .variant(ButtonVariant::Outline)
+                                        .size(ButtonSize::Icon)
+                                        .w(px(32.0))
+                                        .h(px(32.0))
+                                        .disabled(checking)
+                                        .child(refresh_icon)
+                                        .on_click(move |_, _, cx| {
+                                            addons.update(cx, |s, cx| s.perform_bulk_update_check(cx))
+                                        }),
+                                ),
                             )
                             .child(
                                 Tooltip::new_with(|_, cx| {
@@ -109,7 +114,7 @@ impl Render for DashboardToolbar {
                                         .text_color(cx.tokens().primary_foreground)
                                 })
                                 .id("install-zip-tip")
-                                .side(cam_ui::components::Side::Bottom)
+                                .side(Side::Bottom)
                                 .child(
                                     Button::new("install-zip")
                                         .variant(ButtonVariant::Ghost)
