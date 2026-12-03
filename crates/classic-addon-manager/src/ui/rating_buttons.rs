@@ -13,12 +13,12 @@ use std::{rc::Rc, time::Duration};
 use cam_ui::components::tooltip::Tooltip;
 use cam_ui::{
     icons::{self, Lucide},
-    theme::{TokensExt, alpha, radius},
+    theme::{TokensExt, Tw, alpha, radius, tw},
 };
 use gpui_kit::component::Icon;
 use gpui_kit::{
     Animation, AnimationExt as _, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
-    RenderOnce, StatefulInteractiveElement as _, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
+    RenderOnce, StatefulInteractiveElement as _, Styled, Task, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::state;
@@ -85,12 +85,13 @@ pub struct RatingButtons {
     rating: i32,
     disabled: bool,
     size: RatingSize,
+    segmented: bool,
     on_rate: Option<RateHandler>,
 }
 
 impl RatingButtons {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), rating: 0, disabled: false, size: RatingSize::Md, on_rate: None }
+        Self { id: id.into(), rating: 0, disabled: false, size: RatingSize::Md, segmented: false, on_rate: None }
     }
 
     /// Current rating: -1, 0 or 1.
@@ -109,6 +110,12 @@ impl RatingButtons {
         self
     }
 
+    /// Renders both thumbs inside a bordered segmented pill matching outline action buttons.
+    pub fn segmented(mut self, segmented: bool) -> Self {
+        self.segmented = segmented;
+        self
+    }
+
     pub fn on_rate(mut self, handler: impl Fn(i8, &mut Window, &mut App) -> Task<bool> + 'static) -> Self {
         self.on_rate = Some(Rc::new(handler));
         self
@@ -118,9 +125,14 @@ impl RatingButtons {
 impl RenderOnce for RatingButtons {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.tokens();
-        let (button_w, button_h, icon_px, gap) = match self.size {
-            RatingSize::Sm => (28.0, 28.0, 16.0, 12.0),
-            RatingSize::Md => (36.0, 32.0, 20.0, 4.0),
+        let segmented = self.segmented;
+        let (button_w, button_h, icon_px, gap) = if segmented {
+            (30.0, 26.0, 14.0, 2.0)
+        } else {
+            match self.size {
+                RatingSize::Sm => (28.0, 28.0, 16.0, 12.0),
+                RatingSize::Md => (36.0, 32.0, 20.0, 4.0),
+            }
         };
 
         if !state::user(cx).read(cx).is_authenticated() {
@@ -131,11 +143,31 @@ impl RenderOnce for RatingButtons {
                         .flex()
                         .items_center()
                         .gap(px(gap))
-                        .p_2()
+                        .when(segmented, |d| {
+                            d.h(px(32.0))
+                                .p(px(2.0))
+                                .rounded(radius::MD)
+                                .border_1()
+                                .border_color(t.input)
+                                .bg(alpha(t.input, 0.3))
+                                .child(
+                                    div().flex().items_center().justify_center().w(px(button_w)).h(px(button_h)).child(
+                                        Icon::new(icons::THUMBS_UP).size(px(icon_px)).text_color(t.muted_foreground),
+                                    ),
+                                )
+                                .child(
+                                    div().flex().items_center().justify_center().w(px(button_w)).h(px(button_h)).child(
+                                        Icon::new(icons::THUMBS_DOWN).size(px(icon_px)).text_color(t.muted_foreground),
+                                    ),
+                                )
+                        })
+                        .when(!segmented, |d| {
+                            d.p_2()
+                                .child(Icon::new(icons::THUMBS_UP).size(px(icon_px)).text_color(t.muted_foreground))
+                                .child(Icon::new(icons::THUMBS_DOWN).size(px(icon_px)).text_color(t.muted_foreground))
+                        })
                         .opacity(0.5)
-                        .cursor_not_allowed()
-                        .child(Icon::new(icons::THUMBS_UP).size(px(icon_px)).text_color(t.muted_foreground))
-                        .child(Icon::new(icons::THUMBS_DOWN).size(px(icon_px)).text_color(t.muted_foreground)),
+                        .cursor_not_allowed(),
                 )
                 .into_any_element();
         }
@@ -146,16 +178,30 @@ impl RenderOnce for RatingButtons {
             (b.key, b.value, b.particles.clone())
         };
 
-        let options: [(i8, Lucide, &str, &str, gpui_kit::Hsla); 2] = [
-            (1, icons::THUMBS_UP, "Like", "Liked", t.primary),
-            (-1, icons::THUMBS_DOWN, "Dislike", "Disliked", t.destructive),
-        ];
-        let row = div().flex().items_center().gap_1().relative().children(options.into_iter().map(
-            |(value, icon, tip, tip_on, tone)| {
+        let up_tone = if segmented { tw(Tw::Green, 400) } else { t.primary };
+        let options: [(i8, Lucide, gpui_kit::Hsla); 2] =
+            [(1, icons::THUMBS_UP, up_tone), (-1, icons::THUMBS_DOWN, t.destructive)];
+        let row = div()
+            .flex()
+            .items_center()
+            .relative()
+            .when(segmented, |d| {
+                d.h(px(32.0))
+                    .gap(px(2.0))
+                    .p(px(2.0))
+                    .rounded(radius::MD)
+                    .border_1()
+                    .border_color(t.input)
+                    .bg(alpha(t.input, 0.3))
+            })
+            .when(!segmented, |d| d.gap_1())
+            .children(options.into_iter().map(|(value, icon, tone)| {
                 let selected = self.rating == value as i32;
                 let on_rate = self.on_rate.clone();
                 let burst = burst.clone();
                 let disabled = self.disabled;
+                let hover_bg = if segmented && !selected { alpha(t.accent, 0.55) } else { alpha(tone, 0.14) };
+                let hover_fg = if selected { tone } else { t.foreground };
                 let button = div()
                     .id((self.id.clone(), format!("btn{value}")))
                     .flex()
@@ -163,17 +209,19 @@ impl RenderOnce for RatingButtons {
                     .justify_center()
                     .w(px(button_w))
                     .h(px(button_h))
-                    .rounded(radius::MD)
-                    .border_1()
-                    .border_color(if selected { alpha(tone, 0.4) } else { gpui_kit::transparent_black() })
-                    .when(selected, |d| d.bg(alpha(tone, 0.1)))
-                    .when(!disabled, |d| d.cursor_pointer().hover(move |s| s.bg(alpha(tone, 0.1))))
+                    .rounded(if segmented { radius::SM } else { radius::MD })
+                    .when(!segmented, |d| {
+                        d.border_1().border_color(if selected {
+                            alpha(tone, 0.4)
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                    })
+                    .when(selected, |d| d.bg(alpha(tone, if segmented { 0.18 } else { 0.1 })))
+                    .when(!disabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover_bg).text_color(hover_fg)))
                     .when(disabled, |d| d.opacity(0.5))
-                    .child(Icon::new(icon).size(px(icon_px)).text_color(if selected {
-                        tone
-                    } else {
-                        t.muted_foreground
-                    }))
+                    .text_color(if selected { tone } else { t.muted_foreground })
+                    .child(Icon::new(icon).size(px(icon_px)))
                     .on_click(move |_, window, cx| {
                         if disabled {
                             return;
@@ -193,38 +241,37 @@ impl RenderOnce for RatingButtons {
                         })
                         .detach();
                     });
-                let label = if selected { tip_on } else { tip };
-                let wrapper = div()
-                    .relative()
-                    .child(Tooltip::new(label).id((self.id.clone(), format!("tip{value}"))).child(button));
-                // the emoji burst is drawn on the clicked button, above everything
+                let wrapper = div().relative().child(button);
+                // Defer the emoji burst so it always paints above sibling buttons, borders and neighboring controls.
                 wrapper.when(burst_key > 0 && burst_value == value, |d| {
-                    d.children(particles.iter().enumerate().map(|(i, p)| {
-                        let (px_x, px_y) = (p.x, p.y);
-                        div()
-                            .absolute()
-                            .left(px(button_w / 2.0 - 9.0))
-                            .top(px(button_h / 2.0 - 14.0))
-                            .text_size(px(18.0))
-                            .line_height(px(28.0))
-                            .font_weight(FontWeight::NORMAL)
-                            .child(p.emoji)
-                            .with_animation(
-                                (self.id.clone(), format!("particle{burst_key}-{i}")),
-                                Animation::new(Duration::from_millis(BURST_MS))
-                                    .with_easing(|t| 1.0 - (1.0 - t) * (1.0 - t)),
-                                move |el, t| {
-                                    // Fully opaque for the first two thirds of the duration, then fades out.
-                                    let opacity = if t < 2.0 / 3.0 { 1.0 } else { 1.0 - (t - 2.0 / 3.0) * 3.0 };
-                                    el.left(px(button_w / 2.0 - 9.0 + px_x * t))
-                                        .top(px(button_h / 2.0 - 14.0 + px_y * t))
-                                        .opacity(opacity.clamp(0.0, 1.0))
-                                },
-                            )
-                    }))
+                    d.child(
+                        deferred(div().absolute().inset_0().children(particles.iter().enumerate().map(|(i, p)| {
+                            let (px_x, px_y) = (p.x, p.y);
+                            div()
+                                .absolute()
+                                .left(px(button_w / 2.0 - 9.0))
+                                .top(px(button_h / 2.0 - 14.0))
+                                .text_size(px(18.0))
+                                .line_height(px(28.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .child(p.emoji)
+                                .with_animation(
+                                    (self.id.clone(), format!("particle{burst_key}-{i}")),
+                                    Animation::new(Duration::from_millis(BURST_MS))
+                                        .with_easing(|t| 1.0 - (1.0 - t) * (1.0 - t)),
+                                    move |el, t| {
+                                        // Fully opaque for the first two thirds of the duration, then fades out.
+                                        let opacity = if t < 2.0 / 3.0 { 1.0 } else { 1.0 - (t - 2.0 / 3.0) * 3.0 };
+                                        el.left(px(button_w / 2.0 - 9.0 + px_x * t))
+                                            .top(px(button_h / 2.0 - 14.0 + px_y * t))
+                                            .opacity(opacity.clamp(0.0, 1.0))
+                                    },
+                                )
+                        })))
+                        .with_priority(10),
+                    )
                 })
-            },
-        ));
+            }));
         row.into_any_element()
     }
 }

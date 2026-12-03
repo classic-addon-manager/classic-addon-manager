@@ -153,26 +153,22 @@ fn tag_selector(
                 .enumerate()
                 .map(|(i, tag)| tag_option(i, tag, tag == current, catalog.clone(), ctx.clone(), &t));
 
-            div()
-                .flex()
-                .flex_col()
-                .child(section_heading("FILTER BY TAG", &t))
-                .child(
-                    div()
-                        .relative()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .id("addons-tag-list")
-                                .flex()
-                                .flex_col()
-                                .max_h(px(260.0))
-                                .overflow_y_scroll()
-                                .track_scroll(&scroll)
-                                .children(rows),
-                        )
-                        .child(scrollbar_overlay("addons-tag-scrollbar", &scroll, ScrollbarAxis::Vertical)),
-                )
+            div().flex().flex_col().child(section_heading("FILTER BY TAG", &t)).child(
+                div()
+                    .relative()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("addons-tag-list")
+                            .flex()
+                            .flex_col()
+                            .max_h(px(260.0))
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .children(rows),
+                    )
+                    .child(scrollbar_overlay("addons-tag-scrollbar", &scroll, ScrollbarAxis::Vertical)),
+            )
         });
 
     div()
@@ -260,24 +256,22 @@ fn sort_option(sort: AddonSort, active: bool, ctx: PopoverCtx, t: &Tokens) -> im
 fn display_popover(view_mode: AddonViewMode, sort: AddonSort, ready: bool, t: &Tokens) -> impl IntoElement {
     let non_default_sort = sort != AddonSort::Default;
 
-    let trigger = div()
-        .when(ready, |d| d.on_mouse_down(MouseButton::Left, |_, window, cx| window.blur(cx)))
-        .child(
-            Button::new("addons-display")
-                .variant(ButtonVariant::Outline)
-                .size(ButtonSize::Sm)
-                .has_icon(true)
-                .disabled(!ready)
-                .when(non_default_sort, |b| b.border_color(alpha(t.primary, 0.45)))
-                .child(Icon::new(icons::SETTINGS_2).size(px(14.0)).text_color(if non_default_sort {
-                    t.primary
-                } else {
-                    t.muted_foreground
-                }))
-                .child("Display")
-                .when(non_default_sort, |b| b.child(div().size(px(5.0)).rounded_full().bg(t.primary)))
-                .child(Icon::new(icons::CHEVRON_DOWN).size(px(12.0)).text_color(t.muted_foreground)),
-        );
+    let trigger = div().when(ready, |d| d.on_mouse_down(MouseButton::Left, |_, window, cx| window.blur(cx))).child(
+        Button::new("addons-display")
+            .variant(ButtonVariant::Outline)
+            .size(ButtonSize::Sm)
+            .has_icon(true)
+            .disabled(!ready)
+            .when(non_default_sort, |b| b.border_color(alpha(t.primary, 0.45)))
+            .child(Icon::new(icons::SETTINGS_2).size(px(14.0)).text_color(if non_default_sort {
+                t.primary
+            } else {
+                t.muted_foreground
+            }))
+            .child("Display")
+            .when(non_default_sort, |b| b.child(div().size(px(5.0)).rounded_full().bg(t.primary)))
+            .child(Icon::new(icons::CHEVRON_DOWN).size(px(12.0)).text_color(t.muted_foreground)),
+    );
 
     Popover::new()
         .id("addons-display-popover")

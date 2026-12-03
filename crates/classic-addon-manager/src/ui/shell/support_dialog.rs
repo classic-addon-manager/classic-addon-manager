@@ -2,14 +2,14 @@
 //! is due.
 use cam_core::app_state;
 use cam_ui::{
-    components::{dialog, Button, ButtonVariant, DialogSpec, DialogTitle},
+    components::{Button, ButtonVariant, DialogSpec, DialogTitle, dialog},
     icons::{self, Lucide},
-    theme::{alpha, radius, shadow_lg_tinted, tw, TokensExt, Tw, TwText},
+    theme::{TokensExt, Tw, TwText, alpha, radius, shadow_lg_tinted, tw},
 };
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    div, hsla, linear_color_stop, linear_gradient, px, App, AppContext as _, Context, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement, Render, StatefulInteractiveElement as _, Styled, Task, Window,
+    App, AppContext as _, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement as _, Styled, Task, Window, div, hsla, linear_color_stop, linear_gradient, px,
 };
 
 use crate::state::{self, run_blocking};

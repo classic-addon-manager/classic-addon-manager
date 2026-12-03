@@ -24,8 +24,9 @@ use self::titlebar::{TitleBar, TitleBarSlot, clear_slot};
 use self::user_bar::UserBar;
 use super::chat::{AiChatRail, CHAT_DOCK_MIN_WIDTH, CHAT_RAIL_WIDTH, ChatContext};
 use super::icon_cache;
-use super::pages::{self, PageId};
+use super::pages::{self, PageId, addons::AddonsPage};
 use crate::state;
+use cam_core::api::AddonManifest;
 
 /// Width currently taken in-flow by the docked Daru rail (`0.0` when closed or in overlay mode). Observed by
 /// `AddonsPage` so its virtualized grid recalculates column count when the rail docks on wide windows.
@@ -67,9 +68,15 @@ impl Shell {
         Self { active: PageId::Dashboard, started: false, page: None, user_bar: None, chat: None, chat_open: false }
     }
 
-    /// Switches page. The title-bar slot is cleared and the page is created fresh.
+    /// Switches page. The title-bar slot is cleared and the page is created fresh. Clicking `Addons` while already on
+    /// an addon detail view returns to the catalog list without discarding filters or scroll position.
     pub fn set_active(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if self.page.is_some() && self.active == id {
+            if id == PageId::Addons
+                && let Some(page) = self.page.as_ref().and_then(|p| p.clone().downcast::<AddonsPage>().ok())
+            {
+                page.update(cx, |p, cx| p.close_detail(cx));
+            }
             return;
         }
         clear_slot(cx);
@@ -79,6 +86,16 @@ impl Shell {
             chat.update(cx, |c, cx| c.set_active_page(id, cx));
         }
         cx.notify();
+    }
+
+    /// Navigates to the Addons page (if not already there) and opens the editorial detail view for `manifest`.
+    pub fn open_catalog_addon(&mut self, manifest: AddonManifest, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.is_none() || self.active != PageId::Addons {
+            self.set_active(PageId::Addons, window, cx);
+        }
+        if let Some(page) = self.page.as_ref().and_then(|p| p.clone().downcast::<AddonsPage>().ok()) {
+            page.update(cx, |p, cx| p.open_detail(manifest, window, cx));
+        }
     }
 
     fn ensure_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<AiChatRail> {
@@ -264,6 +281,12 @@ impl Render for Shell {
                 } else if ks.key == "escape" && this.chat_open && !chat_docked {
                     this.close_chat(cx);
                     cx.stop_propagation();
+                } else if ks.key == "escape"
+                    && this.active == PageId::Addons
+                    && let Some(page) = this.page.as_ref().and_then(|p| p.clone().downcast::<AddonsPage>().ok())
+                    && page.update(cx, |p, cx| p.handle_escape(cx))
+                {
+                    cx.stop_propagation();
                 }
             }))
             .child(TitleBar::new(slot, authenticated.then_some(chat_open)))
@@ -321,4 +344,9 @@ pub fn close_chat(window: &mut Window, cx: &mut App) {
 /// Opens the Daru companion rail with an explicit context and optional prompt (no-op when signed out).
 pub fn open_chat_with_context(context: ChatContext, prompt: Option<String>, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, |shell, window, cx| shell.open_chat_with_context(context, prompt, window, cx));
+}
+
+/// Switches to the Addons page (if needed) and opens the editorial detail view for `manifest`.
+pub fn open_catalog_addon(manifest: AddonManifest, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| shell.open_catalog_addon(manifest, window, cx));
 }

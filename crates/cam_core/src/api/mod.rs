@@ -73,6 +73,58 @@ pub struct AddonManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     pub library: bool,
+    /// Safety review of the scripts in the latest release, absent when it ships none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safety: Option<AddonSafety>,
+}
+
+/// The safety review of the external scripts (`.ps1`, `.bat`, …) in an addon's latest release. Only a moderator
+/// writes the verdict and summary, until then the review is pending.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AddonSafety {
+    pub status: SafetyStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<SafetyVerdict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// The release the review covers.
+    #[serde(deserialize_with = "null_default")]
+    pub release_tag: String,
+}
+
+impl AddonSafety {
+    /// The approved verdict and summary, `None` while the review is pending or in a status this client predates.
+    pub fn approved(&self) -> Option<(SafetyVerdict, &str)> {
+        match (self.status, self.verdict, self.summary.as_deref()) {
+            (SafetyStatus::Approved, Some(verdict), Some(summary)) => Some((verdict, summary)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SafetyStatus {
+    /// The release has not been checked for scripts yet: whether it ships any is unknown.
+    Unscanned,
+    Pending,
+    Approved,
+    /// A status added after this client was built.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SafetyVerdict {
+    Safe,
+    Caution,
+    Dangerous,
+    /// A verdict added after this client was built.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -258,6 +310,34 @@ mod tests {
         assert_eq!(list[0].repo, "example/OpenAddon");
         assert_eq!(list[1].branch, "main");
         assert_eq!((list[1].alias.as_str(), list[1].author.as_str(), list[1].repo.as_str()), ("", "", ""));
+    }
+
+    #[test]
+    fn catalog_safety_decodes_every_shape_and_tolerates_newer_values() {
+        let body = r#"[
+          {"name":"approved","safety":{"status":"approved","verdict":"caution","summary":"Syncs avatars.","release_tag":"1.0"}},
+          {"name":"pending","safety":{"status":"pending","release_tag":"2.0"}},
+          {"name":"lua"},
+          {"name":"null","safety":null},
+          {"name":"future","safety":{"status":"retracted","verdict":"quarantined","summary":"x","release_tag":null}}
+        ]"#;
+        let list: Vec<AddonManifest> = serde_json::from_str(body).unwrap();
+        let approved = list[0].safety.as_ref().unwrap();
+        assert_eq!(approved.approved(), Some((SafetyVerdict::Caution, "Syncs avatars.")));
+        assert_eq!(approved.release_tag, "1.0");
+        let pending = list[1].safety.as_ref().unwrap();
+        assert_eq!((pending.status, pending.approved()), (SafetyStatus::Pending, None));
+        assert_eq!((&list[2].safety, &list[3].safety), (&None, &None));
+        let future = list[4].safety.as_ref().unwrap();
+        assert_eq!(
+            (future.status, future.verdict, future.approved()),
+            (SafetyStatus::Unknown, Some(SafetyVerdict::Unknown), None)
+        );
+
+        // The cached catalog round-trips, and an addon without scripts gains no field.
+        let out = serde_json::to_value(&list).unwrap();
+        assert!(out[2].get("safety").is_none());
+        assert_eq!(serde_json::from_value::<Vec<AddonManifest>>(out).unwrap(), list);
     }
 
     #[test]

@@ -1,26 +1,29 @@
-//! Addons catalog page: title bar toolbar, list or grid of the remote catalog, and the remote addon dialog.
+//! Addons catalog page: title bar toolbar, list or grid of the remote catalog, and the editorial addon detail view.
 mod catalog;
-mod dialog;
+mod detail;
 mod item;
 mod list;
 mod stats;
 mod toolbar;
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
-use cam_core::config::{AddonSort, AddonViewMode};
+use cam_core::{
+    api::AddonManifest,
+    config::{AddonSort, AddonViewMode},
+};
 use cam_ui::{
     anim::{VIEW_FADE_DURATION, fade_in},
     components::{ScrollArea, ScrollbarAxis, floating::window_area, scrollbar_overlay},
     theme::TokensExt,
 };
 use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, IntoElement, ListAlignment, ListState, ParentElement, Render, Styled,
-    Window, div, list, px,
+    App, AppContext as _, Context, ElementId, Entity, IntoElement, ListAlignment, ListState, ParentElement, Render,
+    Styled, Window, div, list, px,
 };
 
 pub(crate) use self::catalog::{ALL_TAG, catalog};
-pub(crate) use self::dialog::RemoteAddonDialog;
+pub(crate) use self::detail::{AddonDetailView, DetailTitleBar};
 
 use self::{
     catalog::CatalogState,
@@ -73,7 +76,8 @@ struct ListView {
 
 pub struct AddonsPage {
     catalog: Entity<CatalogState>,
-    _toolbar: Entity<AddonsToolbar>,
+    toolbar: Entity<AddonsToolbar>,
+    detail: Option<Entity<AddonDetailView>>,
     list_state: ListState,
     filtered: Option<Filtered>,
     view: Option<ListView>,
@@ -93,12 +97,53 @@ impl AddonsPage {
         // full content height from the start instead of growing as rows come into view. Elements are still only
         // painted for visible rows; render a few hundred px beyond the viewport so scrolling does not pop in.
         let list_state = ListState::new(0, ListAlignment::Top, px(400.0)).measure_all();
-        Self { catalog, _toolbar: toolbar, list_state, filtered: None, view: None }
+        Self { catalog, toolbar, detail: None, list_state, filtered: None, view: None }
+    }
+
+    /// Opens the editorial detail view for `manifest`, swapping the titlebar slot to the detail breadcrumb bar.
+    pub fn open_detail(&mut self, manifest: AddonManifest, window: &mut Window, cx: &mut Context<Self>) {
+        let manifest = Arc::new(manifest);
+        if let Some(detail) = &self.detail {
+            detail.update(cx, |d, cx| d.open_manifest(manifest, window, cx));
+        } else {
+            let page = cx.entity().downgrade();
+            let on_close = Rc::new(move |_window: &mut Window, cx: &mut App| {
+                let _ = page.update(cx, |p, cx| p.close_detail(cx));
+            });
+            let detail = cx.new(|cx| AddonDetailView::new(manifest, on_close, window, cx));
+            let title_bar = cx.new(|cx| DetailTitleBar::new(&detail, cx));
+            titlebar::set_slot(cx, title_bar);
+            self.detail = Some(detail);
+        }
+        cx.notify();
+    }
+
+    /// Closes the detail view, dropping its entity and restoring the catalog toolbar and previous scroll position.
+    pub fn close_detail(&mut self, cx: &mut Context<Self>) {
+        if self.detail.take().is_some() {
+            titlebar::set_slot(cx, self.toolbar.clone());
+            cx.notify();
+        }
+    }
+
+    /// Handles Escape while the detail view is active: pops one dependency breadcrumb or returns to the catalog.
+    pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(detail) = self.detail.clone() else {
+            return false;
+        };
+        if !detail.update(cx, |d, cx| d.pop_history(cx)) {
+            self.close_detail(cx);
+        }
+        true
     }
 }
 
 impl Render for AddonsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(detail) = &self.detail {
+            return div().flex().flex_col().size_full().min_h_0().child(detail.clone()).into_any_element();
+        }
+
         let t = cx.tokens();
         let prefs = state::preferences(cx).read(cx);
         let (view_mode, sort) = (prefs.addon_view_mode, prefs.addon_sort);
@@ -114,7 +159,10 @@ impl Render for AddonsPage {
         let cols = grid_columns(content_width);
         let layout = ListLayout { view_mode, cols, tags_width: item::tags_col_width(content_width) };
 
-        let on_open: item::OpenHandler = Rc::new(RemoteAddonDialog::open);
+        let page = cx.entity().downgrade();
+        let on_open: item::OpenHandler = Rc::new(move |manifest, window, cx| {
+            let _ = page.update(cx, |p, cx| p.open_detail(manifest, window, cx));
+        });
         let on_retry: RetryHandler = Rc::new(|_, cx| state::catalog::refresh(cx).detach());
 
         let state = self.catalog.read(cx);

@@ -480,13 +480,18 @@ fn list_row_addon(
 ) -> gpui_kit::AnyElement {
     let t = cx.tokens();
     let icon_url = addon_icon_url(addon.icon.as_deref(), Some(&addon.repo), addon.branch.as_deref(), true);
+    let (subtitle, color) = if addon.public {
+        (format!("{} downloads", fmt::number(addon.downloads)), t.muted_foreground)
+    } else {
+        ("Not public yet".to_string(), t.primary)
+    };
     list_row(
         Selection::Addon(addon.name.clone()),
         selected,
         AddonIcon::new(addon.alias.clone(), icon_url).into_any_element(),
         addon.alias.clone(),
-        format!("{} downloads", fmt::number(addon.downloads)),
-        t.muted_foreground,
+        subtitle,
+        color,
         cx,
     )
 }

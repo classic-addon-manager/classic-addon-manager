@@ -77,7 +77,7 @@ pub struct ChatContext {
 }
 
 impl ChatContext {
-    /// Explicit context for a catalog addon inspected in `RemoteAddonDialog` on the Addon Browser.
+    /// Explicit context for a catalog addon inspected in `AddonDetailView` on the Addon Browser.
     pub fn for_catalog_addon(manifest: &AddonManifest) -> Self {
         let name = manifest.alias.as_str();
         let mut prefix = format!(

@@ -199,9 +199,7 @@ impl Render for DashboardToolbar {
                             .h(px(32.0))
                             .disabled(checking)
                             .child(refresh_icon)
-                            .on_click(move |_, _, cx| {
-                                addons.update(cx, |s, cx| s.perform_bulk_update_check(cx))
-                            }),
+                            .on_click(move |_, _, cx| addons.update(cx, |s, cx| s.perform_bulk_update_check(cx))),
                     ),
                 ),
         )

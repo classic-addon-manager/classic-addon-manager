@@ -171,7 +171,7 @@ impl AiChatRail {
         self.expanded_tools.clear();
     }
 
-    /// Opens the rail with an explicit pinned context (e.g. from `RemoteAddonDialog` or Troubleshooting diagnostics),
+    /// Opens the rail with an explicit pinned context (e.g. from `AddonDetailView` or Troubleshooting diagnostics),
     /// optionally sending `prompt` immediately.
     pub fn open_with_context(
         &mut self,
@@ -1006,7 +1006,7 @@ impl AiChatRail {
                             .size(ButtonSize::Sm)
                             .label("View")
                             .on_click(move |_, window, cx| {
-                                addons::RemoteAddonDialog::open(manifest_for_click.as_ref().clone(), window, cx);
+                                shell::open_catalog_addon(manifest_for_click.as_ref().clone(), window, cx);
                             }),
                     )
                     .test_support()

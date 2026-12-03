@@ -41,6 +41,8 @@ pub struct OwnedAddon {
     pub review_history: Vec<ReviewHistoryEntry>,
     pub webhook_enabled: bool,
     pub webhook_last_event_at: Option<DateTime<Utc>>,
+    /// In the catalog: players can find and install it. `false` until a release passes review.
+    pub public: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +80,7 @@ impl OwnedAddonsData {
 }
 
 /// The owner's addons and submissions: the sources the server lists, with the details of the catalog for every addon
-/// it has an entry for.
+/// it has an entry for. An addon that is not public yet has no catalog entry, the server sends its details itself.
 pub fn sources_to_owned(sources: &AddonSources, manifests: &[AddonManifest]) -> OwnedAddonsData {
     let manifest_by_name: HashMap<&str, &AddonManifest> = manifests.iter().map(|m| (m.name.as_str(), m)).collect();
     let published: HashSet<&str> = sources.addons.iter().map(|a| a.name.as_str()).collect();
@@ -134,24 +136,33 @@ fn to_owned_addon(
     manifest: Option<&AddonManifest>,
     submissions: &[&SourceSubmission],
 ) -> OwnedAddon {
+    let (repo, branch, icon) = match &addon.repo {
+        Some(repo) => (repo.clone(), addon.branch.clone(), addon.icon.clone()),
+        None => (
+            manifest.map(|m| m.repo.clone()).unwrap_or_default(),
+            manifest.map(|m| m.branch.clone()).filter(|b| !b.is_empty()),
+            manifest.and_then(|m| m.icon.clone()),
+        ),
+    };
     OwnedAddon {
         uuid: addon.uuid.clone(),
         name: addon.name.clone(),
         alias: if addon.alias.is_empty() { addon.name.clone() } else { addon.alias.clone() },
-        repo: manifest.map(|m| m.repo.clone()).unwrap_or_default(),
-        branch: manifest.map(|m| m.branch.clone()).filter(|b| !b.is_empty()),
-        icon: manifest.and_then(|m| m.icon.clone()),
+        repo,
+        branch,
+        icon,
         author: String::new(),
         description: String::new(),
         tags: Vec::new(),
         downloads: addon.downloads,
         like_percentage: None,
         warning: None,
-        library: manifest.map(|m| m.library).unwrap_or(false),
+        library: addon.library.or(manifest.map(|m| m.library)).unwrap_or(false),
         added_at: None,
         review_history: to_review_history(submissions),
         webhook_enabled: addon.webhook_enabled,
         webhook_last_event_at: addon.webhook_last_event_at,
+        public: addon.public.unwrap_or(true),
     }
 }
 
@@ -258,6 +269,11 @@ mod tests {
             name: name.into(),
             alias: name.into(),
             downloads: 5,
+            repo: None,
+            branch: None,
+            icon: None,
+            library: None,
+            public: None,
             webhook_enabled: false,
             webhook_last_event_at: None,
         }
@@ -334,6 +350,32 @@ mod tests {
         // empty branch in the manifest is treated as missing
         let owned = sources_to_owned(&sources, &[manifest("A", "r", "", None, false)]);
         assert_eq!(owned.addons[0].branch, None);
+    }
+
+    #[test]
+    fn addon_missing_from_catalog_uses_server_details() {
+        let source = SourceAddon {
+            repo: Some("me/held".into()),
+            branch: None,
+            icon: Some("https://cdn/held.png".into()),
+            library: Some(true),
+            public: Some(false),
+            ..addon("Held")
+        };
+        let sources = AddonSources { addons: vec![source], ..Default::default() };
+        let a = &sources_to_owned(&sources, &[]).addons[0];
+        assert_eq!(a.repo, "me/held");
+        assert_eq!(a.branch, None);
+        assert_eq!(a.icon.as_deref(), Some("https://cdn/held.png"));
+        assert!(a.library);
+        assert!(!a.public);
+        // an older server sends neither: the catalog entry fills in, and the addon counts as public
+        let owned = sources_to_owned(
+            &AddonSources { addons: vec![addon("A")], ..Default::default() },
+            &[manifest("A", "me/a", "main", None, true)],
+        );
+        assert_eq!(owned.addons[0].repo, "me/a");
+        assert!(owned.addons[0].library && owned.addons[0].public);
     }
 
     #[test]

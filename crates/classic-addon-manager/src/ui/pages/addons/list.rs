@@ -253,9 +253,12 @@ pub fn static_view(
             AddonViewMode::List => skeleton_row(layout.tags_width).into_any_element(),
         });
         return Some(match layout.view_mode {
-            AddonViewMode::Grid => {
-                div().flex().flex_col().py(px(16.0)).child(grid_group(skeletons.collect(), layout.cols)).into_any_element()
-            }
+            AddonViewMode::Grid => div()
+                .flex()
+                .flex_col()
+                .py(px(16.0))
+                .child(grid_group(skeletons.collect(), layout.cols))
+                .into_any_element(),
             AddonViewMode::List => div()
                 .flex()
                 .flex_col()

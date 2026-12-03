@@ -89,6 +89,12 @@ pub fn tool_meta(action: &str) -> ToolMeta {
             domain: "Catalog",
             icon: icons::INFO,
         },
+        "get_addon_safety" => ToolMeta {
+            running: "Checking script safety review...",
+            done: "Checked script safety review",
+            domain: "Safety",
+            icon: icons::CIRCLE_CHECK,
+        },
         "search_archeage_wiki" => ToolMeta {
             running: "Searching ArcheAge Classic wiki...",
             done: "Searched ArcheAge Classic wiki",

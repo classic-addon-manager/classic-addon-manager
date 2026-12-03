@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cam_core::Backend;
-use cam_core::api::{AddonManifest, ApplicationRelease, Release, Tag};
+use cam_core::api::{AddonManifest, AddonSafety, ApplicationRelease, Release, SafetyStatus, SafetyVerdict, Tag};
 use cam_core::config::{AccentColorId, AddonSort, AddonViewMode, Ui};
 use cam_core::paths::Paths;
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -42,6 +42,8 @@ pub struct Listing {
     pub dependencies: Vec<String>,
     pub library: bool,
     pub warning: Option<String>,
+    /// Script safety review of the latest release, `None` means it ships no scripts.
+    pub safety: Option<AddonSafety>,
     /// Markdown served as the README, `# alias` and the description when `None`.
     pub readme: Option<String>,
     pub banner: bool,
@@ -66,6 +68,7 @@ impl Listing {
             dependencies: Vec::new(),
             library: false,
             warning: None,
+            safety: None,
             readme: None,
             banner: false,
             color: [(seed % 200 + 40) as u8, (seed / 200 % 200 + 40) as u8, (seed / 40_000 % 200 + 40) as u8],
@@ -134,6 +137,32 @@ impl Listing {
         self
     }
 
+    /// The latest release ships scripts a moderator has not reviewed yet.
+    pub fn safety_pending(mut self) -> Self {
+        let release_tag = self.releases[0].clone();
+        self.safety = Some(AddonSafety { status: SafetyStatus::Pending, verdict: None, summary: None, release_tag });
+        self
+    }
+
+    /// The latest release has not been checked for scripts yet.
+    pub fn safety_unscanned(mut self) -> Self {
+        let release_tag = self.releases[0].clone();
+        self.safety = Some(AddonSafety { status: SafetyStatus::Unscanned, verdict: None, summary: None, release_tag });
+        self
+    }
+
+    /// The latest release ships scripts a moderator reviewed with this verdict and summary.
+    pub fn safety_reviewed(mut self, verdict: SafetyVerdict, summary: impl Into<String>) -> Self {
+        let release_tag = self.releases[0].clone();
+        self.safety = Some(AddonSafety {
+            status: SafetyStatus::Approved,
+            verdict: Some(verdict),
+            summary: Some(summary.into()),
+            release_tag,
+        });
+        self
+    }
+
     pub fn readme(mut self, markdown: impl Into<String>) -> Self {
         self.readme = Some(markdown.into());
         self
@@ -178,6 +207,7 @@ impl Listing {
             added_at: Some(days_ago(self.added_days_ago)),
             warning: self.warning.clone(),
             library: self.library,
+            safety: self.safety.clone(),
         }
     }
 

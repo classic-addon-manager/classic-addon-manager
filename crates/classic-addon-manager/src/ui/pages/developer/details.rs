@@ -195,7 +195,8 @@ impl Render for AddonDetails {
                         .min_w_0()
                         .child(div().text_xl_tw().font_weight(FontWeight::SEMIBOLD).child(display.alias.clone()))
                         .child(div().mt(px(4.0)).text_xs_tw().text_color(t.muted_foreground).child(format!(
-                            "Published{}",
+                            "{}{}",
+                            if display.public { "Published" } else { "Not public yet" },
                             if display.author.is_empty() { String::new() } else { format!(" · {}", display.author) }
                         ))),
                 ),
@@ -403,11 +404,37 @@ impl AddonDetails {
                 })
         });
         let repo_href = (!display.repo.is_empty()).then(|| format!("https://github.com/{}", display.repo));
+        let not_public = (!display.public).then(|| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(12.0))
+                .rounded(radius::XL)
+                .border_1()
+                .border_color(alpha(t.primary, 0.3))
+                .bg(alpha(t.primary, 0.05))
+                .px(px(16.0))
+                .py(px(12.0))
+                .text_sm_tw()
+                .child(
+                    div()
+                        .mt(px(2.0))
+                        .flex_none()
+                        .child(gpui_kit::component::Icon::new(icons::EYE_OFF).size(px(16.0)).text_color(t.primary)),
+                )
+                .child(div().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child("Not public yet")).child(
+                    div().mt(px(4.0)).text_xs_tw().text_color(t.muted_foreground).child(
+                        "Players can't find or install this addon until a release passes review. A release with \
+                             scripts that run outside the game waits for a moderator to approve them.",
+                    ),
+                ))
+        });
         div()
             .flex()
             .flex_col()
             .gap(px(20.0))
             .when(show_review, |d| d.children(review_el))
+            .children(not_public)
             .when_some(display.warning.clone(), |d, warning| {
                 d.child(
                     div()

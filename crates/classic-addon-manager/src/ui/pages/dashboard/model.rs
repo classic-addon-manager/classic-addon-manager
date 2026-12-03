@@ -146,8 +146,11 @@ mod tests {
 
     #[test]
     fn updates_only_filters_to_pending_updates() {
-        let installed =
-            vec![addon("zeta", "Zeta", true, "1"), addon("alpha", "Alpha", true, "1"), addon("beta", "Beta", true, "1")];
+        let installed = vec![
+            addon("zeta", "Zeta", true, "1"),
+            addon("alpha", "Alpha", true, "1"),
+            addon("beta", "Beta", true, "1"),
+        ];
         let mut releases = HashMap::new();
         releases.insert("zeta".to_string(), release("2"));
         releases.insert("alpha".to_string(), release("2"));

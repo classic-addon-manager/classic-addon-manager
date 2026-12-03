@@ -17,7 +17,7 @@ use gpui_kit::{
     px, relative,
 };
 
-use super::stats::{action_button, download_meter, like_ring, tag_dots, warning_icon};
+use super::stats::{action_button, download_meter, like_ring, safety_badge, tag_dots};
 use crate::{
     state::{catalog::CatalogEntry, queries},
     ui::{
@@ -231,9 +231,10 @@ impl RenderOnce for RemoteAddon {
                                     .min_w_0()
                                     .child(alias)
                                     .when(is_new, |d| d.child(new_badge(&t)))
-                                    .children(warning_icon(
-                                        manifest.warning.as_deref(),
+                                    .children(safety_badge(
+                                        manifest.safety.as_ref(),
                                         (id.clone(), "warning").into(),
+                                        &t,
                                     )),
                             )
                             .child(author_line(&manifest, &t)),
@@ -309,9 +310,10 @@ impl RenderOnce for RemoteAddon {
                                             .min_w_0()
                                             .child(alias)
                                             .when(is_new, |d| d.child(new_badge(&t)))
-                                            .children(warning_icon(
-                                                manifest.warning.as_deref(),
+                                            .children(safety_badge(
+                                                manifest.safety.as_ref(),
                                                 (id.clone(), "warning").into(),
+                                                &t,
                                             )),
                                     )
                                     .child(

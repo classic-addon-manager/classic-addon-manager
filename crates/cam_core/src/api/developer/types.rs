@@ -117,6 +117,19 @@ pub struct SourceAddon {
     /// Newer than the rest of the payload: missing or invalid reads as 0.
     #[serde(default, deserialize_with = "parse::whole_or_zero")]
     pub downloads: i64,
+    /// The addon's repository, branch, icon URL and library flag: what the catalog has for public addons, which an
+    /// addon that is not public yet lacks. Newer as well: missing reads as unknown, and the catalog entry fills in.
+    #[serde(default, deserialize_with = "parse::non_empty_or_none")]
+    pub repo: Option<String>,
+    #[serde(default, deserialize_with = "parse::non_empty_or_none")]
+    pub branch: Option<String>,
+    #[serde(default, deserialize_with = "parse::non_empty_or_none")]
+    pub icon: Option<String>,
+    #[serde(default, deserialize_with = "parse::or_default")]
+    pub library: Option<bool>,
+    /// `Some(false)` while players can neither find nor install the addon: no release has passed review yet.
+    #[serde(default, deserialize_with = "parse::or_default")]
+    pub public: Option<bool>,
     /// Newer as well: missing or invalid reads as not enabled.
     #[serde(default, deserialize_with = "parse::or_default")]
     pub webhook_enabled: bool,
