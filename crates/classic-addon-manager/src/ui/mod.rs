@@ -16,4 +16,4 @@ mod shell;
 pub use accent::accent;
 pub use icon_cache::install_http_client;
 pub use pages::PageId;
-pub use shell::{Shell, navigate};
+pub use shell::{Shell, navigate, open_addon_named};

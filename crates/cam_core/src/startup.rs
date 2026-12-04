@@ -117,7 +117,8 @@ fn load_failure(e: &ConfigError, move_error: Option<&anyhow::Error>) -> StartupE
 }
 
 /// GUI-mode startup: everything that has to happen before the window is built. `first_arg` is the first command line
-/// argument after the program name: an auth deeplink is forwarded to an already running instance.
+/// argument after the program name: a deeplink is forwarded to an already running instance, otherwise an addon
+/// deeplink stays with the returned [`ipc::Instance`] for its server to emit once started.
 pub fn run_startup(backend: &Backend, first_arg: Option<&str>) -> StartupOutcome {
     let mut out = StartupOutcome { errors: backend.config.load_or_recover(), ..Default::default() };
 

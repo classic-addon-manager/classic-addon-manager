@@ -119,6 +119,12 @@ pub fn fetch(cx: &mut App) -> Task<Result<Arc<Catalog>, QueryError>> {
     })
 }
 
+/// The catalog as the server has it now: the result of the running fetch, or of a new one even when the catalog is
+/// fresh. Fails when that fetch fails, without falling back to an older catalog.
+pub fn fetch_latest(cx: &mut App) -> Task<Result<Arc<Catalog>, QueryError>> {
+    super::catalog(cx).update(cx, |q, cx| q.fetch_latest((), cx))
+}
+
 /// Fetches the catalog from the server even when it is fresh.
 pub fn refresh(cx: &mut App) -> Task<Result<Arc<Catalog>, QueryError>> {
     super::catalog(cx).update(cx, |q, cx| q.refetch((), cx))

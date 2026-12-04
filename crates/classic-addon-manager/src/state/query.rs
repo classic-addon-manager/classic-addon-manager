@@ -204,6 +204,13 @@ where
         {
             return Task::ready(Ok(v.clone()));
         }
+        self.fetch_latest(key, cx)
+    }
+
+    /// The result of the running fetch of `key`, or of a new fetch even when the value is fresh. Unlike
+    /// [`Query::refetch`], a running fetch is joined instead of replaced.
+    pub fn fetch_latest(&mut self, key: K, cx: &mut Context<Self>) -> Task<Result<V, QueryError>> {
+        let entry = self.entries.entry(key.clone()).or_default();
         let waiter = entry.wait();
         if entry.task.is_none() {
             self.start(key, cx);

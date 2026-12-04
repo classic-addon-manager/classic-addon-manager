@@ -110,6 +110,7 @@ pub const SEARCH: Lucide = Lucide("search");
 pub const SEND: Lucide = Lucide("send");
 pub const SETTINGS: Lucide = Lucide("settings");
 pub const SETTINGS_2: Lucide = Lucide("settings-2");
+pub const SHARE_2: Lucide = Lucide("share-2");
 pub const SHIELD_ALERT: Lucide = Lucide("shield-alert");
 pub const SHIELD_CHECK: Lucide = Lucide("shield-check");
 pub const SHIELD_X: Lucide = Lucide("shield-x");

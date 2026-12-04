@@ -4,13 +4,18 @@
 //!
 //! Designed for low allocation overhead: the active manifest and dependency history are shared via `Arc<AddonManifest>`,
 //! external URLs are computed once per manifest switch, and only the active tab's element tree is constructed on render.
-use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    rc::Rc,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use cam_core::{
     addon::{
         Addon, DependencyInfo, DependencyResolutionResult, InstallError, InstallProgress, resolve_dependencies_with,
     },
-    api::{AddonManifest, AddonSafety, SafetyStatus, SafetyVerdict},
+    api::{API_URL, AddonManifest, AddonSafety, SafetyStatus, SafetyVerdict, encode_uri_component},
 };
 use cam_ui::{
     anim::{VIEW_FADE_DURATION, fade_in},
@@ -22,11 +27,11 @@ use cam_ui::{
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable,
-    FontWeight, ImageAssetLoader, ImageSource, InteractiveElement as _, IntoElement, MouseButton, ObjectFit,
-    ParentElement, Render, RenderImage, Resource, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    StyledImage as _, Subscription, WeakEntity, Window, div, ease_out_quint, img, linear_color_stop, linear_gradient,
-    point, prelude::FluentBuilder as _, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClipboardItem, Context, ElementId, Entity,
+    FocusHandle, Focusable, FontWeight, ImageAssetLoader, ImageSource, InteractiveElement as _, IntoElement,
+    MouseButton, ObjectFit, ParentElement, Render, RenderImage, Resource, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Task, WeakEntity, Window, div,
+    ease_out_quint, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, relative,
 };
 
 use super::stats::{SafetyTone, compact_number, like_ring_icon, ring_color, safety_notice};
@@ -52,6 +57,7 @@ const RECENT_RELEASE_DAYS: i64 = 14;
 const SHOW_SCROLL_TOP_AFTER: f32 = 240.0;
 const CONTENT_MAX_WIDTH: f32 = 1024.0;
 const BANNER_HEIGHT: f32 = 180.0;
+const SHARE_COPIED_DURATION: Duration = Duration::from_secs(2);
 
 /// Callback that closes the detail view and returns to the catalog list.
 pub type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -130,6 +136,16 @@ pub fn progress_label(addon_name: &str, progress: &InstallProgress) -> Option<(S
         format!("Downloading {percent}%")
     };
     Some((label, fraction as f32))
+}
+
+/// Message copied to the clipboard by the title-bar Share pill: the addon's page on the server
+/// (`<API_URL>/addon/<name>`), which offers to open it in the app through a `classicaddonmanager://addon/` link.
+pub fn share_message(manifest: &AddonManifest) -> String {
+    format!(
+        "Check out {} on Classic Addon Manager - {API_URL}/addon/{}",
+        manifest.alias,
+        encode_uri_component(&manifest.name)
+    )
 }
 
 /// Precomputed external URLs for a manifest so `render` never allocates URL strings per frame.
@@ -1366,16 +1382,53 @@ impl Render for AddonDetailView {
     }
 }
 
-/// Title bar slot shown while inspecting an addon: back breadcrumb on the left, Source / Report links on the right,
-/// with the flexible gap between them remaining draggable to move the window.
+/// Title bar slot shown while inspecting an addon: back breadcrumb on the left, Share / Source / Report pills on the
+/// right, with the flexible gap between them remaining draggable to move the window.
 pub struct DetailTitleBar {
     detail: WeakEntity<AddonDetailView>,
+    /// Active reset timer while the Share pill displays its brief "Copied" confirmation. Dropping this cancels any
+    /// pending reset on re-click, manifest switch, or view teardown.
+    copied_reset: Option<Task<()>>,
+    /// Identity of the manifest that was copied so switching addons clears the confirmation without allocating.
+    copied_manifest: Option<Weak<AddonManifest>>,
 }
 
 impl DetailTitleBar {
     pub fn new(detail: &Entity<AddonDetailView>, cx: &mut Context<Self>) -> Self {
-        cx.observe(detail, |_, _, cx| cx.notify()).detach();
-        Self { detail: detail.downgrade() }
+        cx.observe(detail, |this, detail, cx| {
+            if let Some(copied) = &this.copied_manifest
+                && !std::ptr::eq(copied.as_ptr(), Arc::as_ptr(&detail.read(cx).manifest))
+            {
+                this.copied_reset = None;
+                this.copied_manifest = None;
+            }
+            cx.notify();
+        })
+        .detach();
+        Self { detail: detail.downgrade(), copied_reset: None, copied_manifest: None }
+    }
+
+    fn copy_share_link(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail.upgrade() else {
+            return;
+        };
+        let (message, manifest_weak) = {
+            let manifest = &detail.read(cx).manifest;
+            (share_message(manifest), Arc::downgrade(manifest))
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(message));
+        toast::show(cx, Toast::new("Share link copied", "Ready to paste anywhere").icon(icons::CHECK));
+
+        self.copied_manifest = Some(manifest_weak);
+        self.copied_reset = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SHARE_COPIED_DURATION).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied_reset = None;
+                this.copied_manifest = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 }
 
@@ -1393,13 +1446,14 @@ impl Render for DetailTitleBar {
             };
             (back, d.manifest.alias.clone(), d.urls.github.clone(), d.urls.issues.clone())
         };
+        let copied = self.copied_reset.is_some();
         let fg = t.foreground;
         let muted = t.muted_foreground;
         let primary = t.primary;
         let detail_for_back = detail.downgrade();
 
         // Match `AddonsToolbar`'s centered `max_w(560px)` group so the breadcrumb starts at the exact x-position of the
-        // search bar and Source/Report align with the refresh button, while empty space on both sides stays draggable.
+        // search bar and action pills align with the refresh button, while empty space on both sides stays draggable.
         div()
             .flex()
             .w_full()
@@ -1455,6 +1509,7 @@ impl Render for DetailTitleBar {
                             .flex_none()
                             .items_center()
                             .gap(px(6.0))
+                            .child(share_pill(copied, &t, cx))
                             .children(
                                 github_url.map(|url| link_pill("detail-github", icons::GITHUB, "Source", url, &t)),
                             )
@@ -1485,6 +1540,47 @@ fn stat_chip(
         .child(label.into())
 }
 
+fn title_pill_base(id: &'static str, icon: icons::Lucide, label: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .rounded(radius::MD)
+        .border_1()
+        .px(px(10.0))
+        .py(px(4.0))
+        .text_xs_tw()
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .child(Icon::new(icon).size(px(13.0)))
+        .child(label)
+}
+
+fn share_pill(copied: bool, t: &Tokens, cx: &mut Context<DetailTitleBar>) -> impl IntoElement {
+    let (icon, label, border, bg, text, hover_bg, hover_text) = if copied {
+        let green = tw(Tw::Green, 400);
+        (icons::CHECK, "Copied", alpha(green, 0.45), alpha(green, 0.14), green, alpha(green, 0.2), green)
+    } else {
+        (
+            icons::SHARE_2,
+            "Share",
+            alpha(t.border, 0.7),
+            alpha(t.muted, 0.35),
+            t.muted_foreground,
+            alpha(t.accent, 0.55),
+            t.foreground,
+        )
+    };
+    title_pill_base("detail-share", icon, label)
+        .border_color(border)
+        .bg(bg)
+        .text_color(text)
+        .hover(move |s| s.bg(hover_bg).text_color(hover_text))
+        .on_click(cx.listener(|this, _, _, cx| this.copy_share_link(cx)))
+        .test_support()
+}
+
 fn link_pill(
     id: &'static str,
     icon: icons::Lucide,
@@ -1494,25 +1590,12 @@ fn link_pill(
 ) -> impl IntoElement {
     let fg = t.foreground;
     let hover_bg = alpha(t.accent, 0.55);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .rounded(radius::MD)
-        .border_1()
+    title_pill_base(id, icon, label)
         .border_color(alpha(t.border, 0.7))
         .bg(alpha(t.muted, 0.35))
-        .px(px(10.0))
-        .py(px(4.0))
-        .text_xs_tw()
-        .font_weight(FontWeight::MEDIUM)
         .text_color(t.muted_foreground)
-        .cursor_pointer()
         .hover(move |s| s.bg(hover_bg).text_color(fg))
         .on_click(move |_, _, cx| cx.open_url(&url))
-        .child(Icon::new(icon).size(px(13.0)))
-        .child(label)
 }
 
 /// What the Safety tab says about the scripts of the latest release.
@@ -1617,5 +1700,20 @@ mod tests {
         assert_eq!(urls.github.as_deref(), Some("https://github.com/Author/Addon"));
         assert_eq!(urls.issues.as_deref(), Some("https://github.com/Author/Addon/issues/new"));
         assert_eq!(urls.kofi.as_deref(), Some("https://ko-fi.com/author"));
+    }
+
+    #[test]
+    fn share_message_links_the_addon_page() {
+        let mut m = AddonManifest { name: "Example_Addon".into(), alias: "Example Addon".into(), ..Default::default() };
+        assert_eq!(
+            share_message(&m),
+            "Check out Example Addon on Classic Addon Manager - https://aac.gaijin.dev/addon/Example_Addon"
+        );
+
+        m.name = "Example Addon/2.0".into();
+        assert_eq!(
+            share_message(&m),
+            "Check out Example Addon on Classic Addon Manager - https://aac.gaijin.dev/addon/Example%20Addon%2F2.0"
+        );
     }
 }

@@ -55,6 +55,8 @@ pub struct Shell {
     /// pages. Dropped on sign-out.
     chat: Option<Entity<AiChatRail>>,
     chat_open: bool,
+    /// Addon of a `classicaddonmanager://addon/` link that arrived before [`Shell::start`], opened by it.
+    pending_addon: Option<String>,
 }
 
 impl Shell {
@@ -65,7 +67,15 @@ impl Shell {
         cx.observe(&state::addons(cx), |_, _, cx| cx.notify()).detach();
         cx.observe(&state::app_info(cx), |_, _, cx| cx.notify()).detach();
         cx.observe_global::<TitleBarSlot>(|_, cx| cx.notify()).detach();
-        Self { active: PageId::Dashboard, started: false, page: None, user_bar: None, chat: None, chat_open: false }
+        Self {
+            active: PageId::Dashboard,
+            started: false,
+            page: None,
+            user_bar: None,
+            chat: None,
+            chat_open: false,
+            pending_addon: None,
+        }
     }
 
     /// Switches page. The title-bar slot is cleared and the page is created fresh. Clicking `Addons` while already on
@@ -73,7 +83,7 @@ impl Shell {
     pub fn set_active(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if self.page.is_some() && self.active == id {
             if id == PageId::Addons
-                && let Some(page) = self.page.as_ref().and_then(|p| p.clone().downcast::<AddonsPage>().ok())
+                && let Some(page) = self.addons_page()
             {
                 page.update(cx, |p, cx| p.close_detail(cx));
             }
@@ -93,9 +103,30 @@ impl Shell {
         if self.page.is_none() || self.active != PageId::Addons {
             self.set_active(PageId::Addons, window, cx);
         }
-        if let Some(page) = self.page.as_ref().and_then(|p| p.clone().downcast::<AddonsPage>().ok()) {
+        if let Some(page) = self.addons_page() {
             page.update(cx, |p, cx| p.open_detail(manifest, window, cx));
         }
+    }
+
+    /// Navigates to the Addons page (if not already there) and opens the detail view of the catalog addon `name`,
+    /// once the catalog has it. Before the shell has started, the Addons page becomes the first page and the addon
+    /// opens when it does.
+    pub fn open_addon_named(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.started {
+            self.active = PageId::Addons;
+            self.pending_addon = Some(name);
+            return;
+        }
+        if self.page.is_none() || self.active != PageId::Addons {
+            self.set_active(PageId::Addons, window, cx);
+        }
+        if let Some(page) = self.addons_page() {
+            page.update(cx, |p, cx| p.open_detail_named(name, window, cx));
+        }
+    }
+
+    fn addons_page(&self) -> Option<Entity<AddonsPage>> {
+        self.page.as_ref().and_then(|p| p.clone().downcast::<AddonsPage>().ok())
     }
 
     fn ensure_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<AiChatRail> {
@@ -155,6 +186,10 @@ impl Shell {
         self.page = Some(pages::build_page(self.active, window, cx));
         self.user_bar = Some(cx.new(|cx| UserBar::new(window, cx)).into());
         show_startup_dialogs(window, cx);
+        if let Some(name) = self.pending_addon.take() {
+            // `start` runs inside `render`: open the addon after this frame.
+            cx.defer_in(window, move |this, window, cx| this.open_addon_named(name, window, cx));
+        }
     }
 }
 
@@ -283,7 +318,7 @@ impl Render for Shell {
                     cx.stop_propagation();
                 } else if ks.key == "escape"
                     && this.active == PageId::Addons
-                    && let Some(page) = this.page.as_ref().and_then(|p| p.clone().downcast::<AddonsPage>().ok())
+                    && let Some(page) = this.addons_page()
                     && page.update(cx, |p, cx| p.handle_escape(cx))
                 {
                     cx.stop_propagation();
@@ -349,4 +384,10 @@ pub fn open_chat_with_context(context: ChatContext, prompt: Option<String>, wind
 /// Switches to the Addons page (if needed) and opens the editorial detail view for `manifest`.
 pub fn open_catalog_addon(manifest: AddonManifest, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, |shell, window, cx| shell.open_catalog_addon(manifest, window, cx));
+}
+
+/// Switches to the Addons page (if needed) and opens the detail view of the catalog addon called `name`, once the
+/// catalog has loaded. Toasts when the catalog has no such addon.
+pub fn open_addon_named(name: String, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| shell.open_addon_named(name, window, cx));
 }

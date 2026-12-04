@@ -6,10 +6,10 @@ mod ui;
 
 use std::sync::Arc;
 
-use cam_core::Backend;
+use cam_core::{Backend, ipc::Deeplink};
 use cam_ui::toast;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Pixels, Size, WindowBackgroundAppearance, WindowBounds,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Pixels, Size, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowKind, WindowOptions, point, px, size,
 };
 
@@ -70,26 +70,39 @@ pub fn open_window(options: WindowOptions, cx: &mut App) -> anyhow::Result<AnyWi
     Ok(window)
 }
 
-/// Auth deeplink tokens (received by the IPC server thread) are passed to the UI thread, which saves each one, raises
-/// the window and toasts the result.
-pub fn forward_auth_tokens(window: AnyWindowHandle, rx: async_channel::Receiver<String>, cx: &mut App) {
+/// Deeplinks (received by the IPC server thread, or the addon link the app was launched with) are passed to the UI
+/// thread, which raises the window for each. A sign-in token is saved and the result toasted. An addon link opens
+/// that addon's detail view on the Addons page, once the catalog has loaded, without installing anything.
+pub fn forward_deeplinks(window: AnyWindowHandle, rx: async_channel::Receiver<Deeplink>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        while let Ok(token) = rx.recv().await {
-            let save = cx.update(|cx| {
-                let _ = window.update(cx, |_, window, _| window.activate_window());
-                state::user(cx).update(cx, |u, cx| u.save_token(token, cx))
-            });
-            let res = save.await;
-            cx.update(|cx| match res {
-                Ok(()) => {
-                    toast::success_titled(cx, "Success", "You have successfully signed in.");
-                }
-                Err(e) => {
-                    log::error!("Failed to save authentication session: {e:#}");
-                    toast::error(cx, "Failed to save authentication session.");
-                }
-            });
+        while let Ok(link) = rx.recv().await {
+            match link {
+                Deeplink::Auth(token) => sign_in(window, token, cx).await,
+                Deeplink::Addon(name) => cx.update(|cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        ui::open_addon_named(name, window, cx);
+                    });
+                }),
+            }
         }
     })
     .detach();
+}
+
+async fn sign_in(window: AnyWindowHandle, token: String, cx: &mut AsyncApp) {
+    let save = cx.update(|cx| {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        state::user(cx).update(cx, |u, cx| u.save_token(token, cx))
+    });
+    let res = save.await;
+    cx.update(|cx| match res {
+        Ok(()) => {
+            toast::success_titled(cx, "Success", "You have successfully signed in.");
+        }
+        Err(e) => {
+            log::error!("Failed to save authentication session: {e:#}");
+            toast::error(cx, "Failed to save authentication session.");
+        }
+    });
 }

@@ -16,10 +16,11 @@ use cam_ui::{
     anim::{VIEW_FADE_DURATION, fade_in},
     components::{ScrollArea, ScrollbarAxis, floating::window_area, scrollbar_overlay},
     theme::TokensExt,
+    toast,
 };
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, IntoElement, ListAlignment, ListState, ParentElement, Render,
-    Styled, Window, div, list, px,
+    Styled, Task, Window, div, list, px,
 };
 
 pub(crate) use self::catalog::{ALL_TAG, catalog};
@@ -78,6 +79,9 @@ pub struct AddonsPage {
     catalog: Entity<CatalogState>,
     toolbar: Entity<AddonsToolbar>,
     detail: Option<Entity<AddonDetailView>>,
+    /// Waits for the catalog to open the addon of a deeplink ([`AddonsPage::open_detail_named`]). Replaced by a newer
+    /// request and dropped (cancelled) by opening any detail view or leaving the page.
+    pending_detail: Option<Task<()>>,
     list_state: ListState,
     filtered: Option<Filtered>,
     view: Option<ListView>,
@@ -97,11 +101,12 @@ impl AddonsPage {
         // full content height from the start instead of growing as rows come into view. Elements are still only
         // painted for visible rows; render a few hundred px beyond the viewport so scrolling does not pop in.
         let list_state = ListState::new(0, ListAlignment::Top, px(400.0)).measure_all();
-        Self { catalog, toolbar, detail: None, list_state, filtered: None, view: None }
+        Self { catalog, toolbar, detail: None, pending_detail: None, list_state, filtered: None, view: None }
     }
 
     /// Opens the editorial detail view for `manifest`, swapping the titlebar slot to the detail breadcrumb bar.
     pub fn open_detail(&mut self, manifest: AddonManifest, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_detail = None;
         let manifest = Arc::new(manifest);
         if let Some(detail) = &self.detail {
             detail.update(cx, |d, cx| d.open_manifest(manifest, window, cx));
@@ -118,8 +123,40 @@ impl AddonsPage {
         cx.notify();
     }
 
+    /// Opens the detail view for the catalog addon called `name` (from a deeplink): right away when the catalog at hand
+    /// lists it, otherwise once the running or a new catalog fetch finished, so an addon published after the cached
+    /// catalog is found too. Toasts when the fetched catalog does not list it.
+    pub fn open_detail_named(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let current = state::catalog::current(cx);
+        if let Some(manifest) = current.as_deref().and_then(|c| c.manifest(&name)) {
+            self.open_detail(manifest.clone(), window, cx);
+            return;
+        }
+        let fetch = state::catalog::fetch_latest(cx);
+        self.pending_detail = Some(cx.spawn_in(window, async move |this, cx| {
+            let catalog = fetch.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // This runs inside the task itself, which must not cancel itself by dropping its handle.
+                if let Some(task) = this.pending_detail.take() {
+                    task.detach();
+                }
+                match catalog.as_deref().map(|c| c.manifest(&name)) {
+                    Ok(Some(manifest)) => this.open_detail(manifest.clone(), window, cx),
+                    Ok(None) => {
+                        log::warn!("Addon link names {name}, which is not in the catalog");
+                        toast::error(cx, "Addon not found");
+                    }
+                    // A failed fetch proves nothing about the addon. The page already shows the catalog error.
+                    Err(e) => log::warn!("Addon link for {name} not opened: {e}"),
+                }
+            });
+        }));
+    }
+
     /// Closes the detail view, dropping its entity and restoring the catalog toolbar and previous scroll position.
+    /// Also cancels an addon link still waiting for the catalog: going back wins over it.
     pub fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.pending_detail = None;
         if self.detail.take().is_some() {
             titlebar::set_slot(cx, self.toolbar.clone());
             cx.notify();

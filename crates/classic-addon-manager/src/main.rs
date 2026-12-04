@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use cam_core::{Backend, headless, ipc, logger, paths::Paths, startup};
 use cam_ui::components::{ErrorItem, error_dialog};
-use classic_addon_manager::{Assets, forward_auth_tokens, init, open_window, window_options, window_size};
+use classic_addon_manager::{Assets, forward_deeplinks, init, open_window, window_options, window_size};
 use gpui_kit::{App, AppContext as _, Bounds};
 
 fn main() {
@@ -29,7 +29,7 @@ fn main() {
         std::process::exit(headless::run(&backend));
     }
 
-    // GUI mode: config bootstrap + single-instance check (an auth deeplink is forwarded to the running instance).
+    // GUI mode: config bootstrap + single-instance check (a deeplink is forwarded to the running instance).
     let outcome = startup::run_startup(&backend, args.first().map(String::as_str));
     let Some(mut instance) = outcome.instance else {
         for e in &outcome.errors {
@@ -43,14 +43,14 @@ fn main() {
     let startup_errors = outcome.errors;
 
     // Arm the single-instance IPC server right away (before the slow GPU/window init) so a second launch always
-    // finds us. Auth deeplink tokens are queued until the UI is up.
-    let (token_tx, token_rx) = async_channel::unbounded::<String>();
+    // finds us. Deeplinks, including an addon link this process was launched with, are queued until the UI is up.
+    let (deeplink_tx, deeplink_rx) = async_channel::unbounded::<ipc::Deeplink>();
     // Registering the scheme handler writes a .desktop file in $HOME; skip while sandboxed.
     if !backend.paths.sandboxed {
         ipc::register_deeplink();
     }
-    instance.start_server(move |token| {
-        let _ = token_tx.send_blocking(token);
+    instance.start_server(move |link| {
+        let _ = deeplink_tx.send_blocking(link);
     });
 
     gpui_kit::application().with_assets(Assets).run(move |cx: &mut App| {
@@ -58,7 +58,7 @@ fn main() {
         let bounds = Bounds::centered(None, window_size(), cx);
         let window = open_window(window_options(bounds), cx).expect("failed to open window");
 
-        forward_auth_tokens(window, token_rx, cx);
+        forward_deeplinks(window, deeplink_rx, cx);
         // Startup problems are shown in one in-app error dialog listing every one of them.
         let items: Vec<_> = startup_errors
             .into_iter()
