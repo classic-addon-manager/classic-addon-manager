@@ -22,6 +22,22 @@ use gpui_kit::{
 
 use crate::assets::images;
 
+const BAR_PADDING_X: f32 = 12.0;
+const LOGO_PADDING_X: f32 = 8.0;
+const LOGO_WIDTH: f32 = 116.0;
+const SLOT_PADDING_WITH_DARU: f32 = 10.0;
+const SLOT_PADDING_WITHOUT_DARU: f32 = 16.0;
+
+/// Logical x-coordinate where the title bar slot's inner content area begins.
+///
+/// Every element to the left of the slot has a fixed pixel width, so page toolbars can align their left edge to an
+/// exact viewport column without measuring the title bar.
+#[inline]
+pub const fn slot_left_offset(has_daru: bool) -> f32 {
+    let slot_px = if has_daru { SLOT_PADDING_WITH_DARU } else { SLOT_PADDING_WITHOUT_DARU };
+    BAR_PADDING_X + LOGO_PADDING_X * 2.0 + LOGO_WIDTH + slot_px
+}
+
 #[derive(Default)]
 pub struct TitleBarSlot(pub Option<AnyView>);
 impl Global for TitleBarSlot {}
@@ -170,7 +186,7 @@ impl RenderOnce for TitleBar {
             .items_center()
             .h(px(56.0))
             .w_full()
-            .px(px(12.0))
+            .px(px(BAR_PADDING_X))
             .border_b_1()
             .border_color(t.border)
             .bg(alpha(t.background, 0.95))
@@ -191,9 +207,9 @@ impl RenderOnce for TitleBar {
                         .items_center()
                         .gap(px(12.0))
                         .rounded(radius::MD)
-                        .px(px(8.0))
+                        .px(px(LOGO_PADDING_X))
                         .py(px(4.0))
-                        .child(img(images::LOGO_WIDE_2X).h(px(32.0)).w(px(116.0))),
+                        .child(img(images::LOGO_WIDE_2X).h(px(32.0)).w(px(LOGO_WIDTH))),
                 ),
             )
             // page toolbar slot
@@ -203,7 +219,7 @@ impl RenderOnce for TitleBar {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .px(px(if self.daru_open.is_some() { 10.0 } else { 16.0 }))
+                    .px(px(if self.daru_open.is_some() { SLOT_PADDING_WITH_DARU } else { SLOT_PADDING_WITHOUT_DARU }))
                     .when_some(self.slot, |this: Div, slot| this.child(slot)),
             )
             // Daru companion rail toggle.

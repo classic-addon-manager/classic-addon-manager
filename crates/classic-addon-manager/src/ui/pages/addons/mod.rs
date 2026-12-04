@@ -33,11 +33,8 @@ use self::{
 };
 use crate::{
     state,
-    ui::shell::{self, DockedChatWidth, titlebar},
+    ui::shell::{self, DockedChatWidth, SIDEBAR_WIDTH, titlebar},
 };
-
-/// Width of the app's sidebar, which sits next to the page.
-const SIDEBAR_WIDTH: f32 = 220.0;
 
 /// Widest the page content may get for a window of this width: the largest of 640, 768, 1024, 1280 and 1536 px that
 /// fits in it. `None` for windows narrower than 640 px, where the content uses the full width.

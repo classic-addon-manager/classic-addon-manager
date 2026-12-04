@@ -193,6 +193,9 @@ pub struct SidebarProps {
     pub on_open_update: OpenUpdateHandler,
 }
 
+/// Fixed width of the navigation sidebar in logical pixels.
+pub const SIDEBAR_WIDTH: f32 = 220.0;
+
 pub fn sidebar(props: SidebarProps, cx: &App) -> impl IntoElement {
     let t = cx.tokens();
     let emerald = tw(Tw::Emerald, 500);
@@ -218,7 +221,7 @@ pub fn sidebar(props: SidebarProps, cx: &App) -> impl IntoElement {
         .flex()
         .flex_col()
         .flex_none()
-        .w(px(220.0))
+        .w(px(SIDEBAR_WIDTH))
         .h_full()
         .min_h_0()
         .border_r_1()

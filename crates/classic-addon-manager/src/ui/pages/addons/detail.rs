@@ -19,7 +19,9 @@ use cam_core::{
 };
 use cam_ui::{
     anim::{VIEW_FADE_DURATION, fade_in},
-    components::{Button, ButtonSize, ButtonVariant, Readme, ScrollbarAxis, Skeleton, scrollbar_overlay},
+    components::{
+        Button, ButtonSize, ButtonVariant, Readme, ScrollbarAxis, Skeleton, floating::window_area, scrollbar_overlay,
+    },
     icons,
     theme::{Tokens, TokensExt, Tw, TwText, alpha, hue_from_string, oklcha, radius, shadow_lg_tinted, shadow_md, tw},
     toast::{self, Toast},
@@ -49,13 +51,14 @@ use crate::{
         dependency_notify::notify_dependency_result,
         format::{days_ago, format_to_local_date},
         rating_buttons::RatingButtons,
-        shell::{self, titlebar::NoDrag as _},
+        shell::{self, DockedChatWidth, titlebar::NoDrag as _},
     },
 };
 
 const RECENT_RELEASE_DAYS: i64 = 14;
 const SHOW_SCROLL_TOP_AFTER: f32 = 240.0;
 const CONTENT_MAX_WIDTH: f32 = 1024.0;
+const CONTENT_PADDING_X: f32 = 28.0;
 const BANNER_HEIGHT: f32 = 180.0;
 const SHARE_COPIED_DURATION: Duration = Duration::from_secs(2);
 
@@ -722,7 +725,7 @@ impl AddonDetailView {
                         .relative()
                         .w_full()
                         .max_w(px(CONTENT_MAX_WIDTH))
-                        .px(px(28.0))
+                        .px(px(CONTENT_PADDING_X))
                         .pt(if has_banner { px(0.0) } else { px(28.0) })
                         .when(has_banner, |d| d.mt(px(-64.0)))
                         .child(
@@ -1369,11 +1372,18 @@ impl Render for AddonDetailView {
                     .w_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .child(div().flex().flex_col().w_full().child(hero).child(
-                        div().flex().justify_center().w_full().child(
-                            div().w_full().max_w(px(CONTENT_MAX_WIDTH)).px(px(28.0)).py(px(24.0)).child(tab_body),
+                    .child(
+                        div().flex().flex_col().w_full().child(hero).child(
+                            div().flex().justify_center().w_full().child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(CONTENT_MAX_WIDTH))
+                                    .px(px(CONTENT_PADDING_X))
+                                    .py(px(24.0))
+                                    .child(tab_body),
+                            ),
                         ),
-                    )),
+                    ),
             )
             .child(scrollbar_overlay("addon-detail-scrollbar", &self.scroll, ScrollbarAxis::Vertical))
             .children(scroll_top);
@@ -1382,11 +1392,38 @@ impl Render for AddonDetailView {
     }
 }
 
-/// Title bar slot shown while inspecting an addon: back breadcrumb on the left, Share / Source / Report pills on the
-/// right, with the flexible gap between them remaining draggable to move the window.
+/// Horizontal placement of [`DetailTitleBar`] inside the titlebar slot so its breadcrumb and segmented actions align
+/// with the editorial hero's [`CONTENT_MAX_WIDTH`] column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ColumnLock {
+    /// Leading draggable spacer inside the slot that aligns the breadcrumb with the hero icon's left edge.
+    left_inset: f32,
+    /// Maximum width of the inner `justify_between` group, matching the hero's inner content width so the right edge
+    /// locks above the Install button on wide windows and clamps naturally beside Daru on narrower ones.
+    max_width: f32,
+}
+
+/// Computes [`ColumnLock`] from the window width, any in-flow docked Daru rail width, and whether the signed-in Daru
+/// trigger is present in the titlebar.
+#[inline]
+fn column_lock(viewport: f32, docked_chat: f32, has_daru: bool) -> ColumnLock {
+    let page_width = (viewport - shell::SIDEBAR_WIDTH - docked_chat).max(0.0);
+    let col_outer = page_width.min(CONTENT_MAX_WIDTH);
+    let inner_width = col_outer - CONTENT_PADDING_X * 2.0;
+    if inner_width <= 0.0 {
+        return ColumnLock { left_inset: 0.0, max_width: CONTENT_MAX_WIDTH - CONTENT_PADDING_X * 2.0 };
+    }
+    let col_left = shell::SIDEBAR_WIDTH + (page_width - col_outer) * 0.5 + CONTENT_PADDING_X;
+    let slot_left = shell::titlebar::slot_left_offset(has_daru);
+    ColumnLock { left_inset: (col_left - slot_left).max(0.0), max_width: inner_width }
+}
+
+/// Title bar slot shown while inspecting an addon: back breadcrumb on the left, joined Share / Source / Report
+/// segmented control on the right, locked horizontally to the editorial content column while all surrounding and
+/// interior gaps remain draggable to move the window.
 pub struct DetailTitleBar {
     detail: WeakEntity<AddonDetailView>,
-    /// Active reset timer while the Share pill displays its brief "Copied" confirmation. Dropping this cancels any
+    /// Active reset timer while the Share segment displays its brief "Copied" confirmation. Dropping this cancels any
     /// pending reset on re-click, manifest switch, or view teardown.
     copied_reset: Option<Task<()>>,
     /// Identity of the manifest that was copied so switching addons clears the confirmation without allocating.
@@ -1405,6 +1442,7 @@ impl DetailTitleBar {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<DockedChatWidth>(|_, cx| cx.notify()).detach();
         Self { detail: detail.downgrade(), copied_reset: None, copied_manifest: None }
     }
 
@@ -1433,7 +1471,7 @@ impl DetailTitleBar {
 }
 
 impl Render for DetailTitleBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(detail) = self.detail.upgrade() else {
             return div().into_any_element();
         };
@@ -1452,20 +1490,30 @@ impl Render for DetailTitleBar {
         let primary = t.primary;
         let detail_for_back = detail.downgrade();
 
-        // Match `AddonsToolbar`'s centered `max_w(560px)` group so the breadcrumb starts at the exact x-position of the
-        // search bar and action pills align with the refresh button, while empty space on both sides stays draggable.
+        let viewport: f32 = window_area(window).size.width.into();
+        let has_daru = state::user(cx).read(cx).is_authenticated();
+        let lock = column_lock(viewport, shell::docked_chat_width(cx), has_daru);
+
+        let has_github = github_url.is_some();
+        let has_issues = issues_url.is_some();
+        let share_is_last = !has_github && !has_issues;
+        let github_is_last = !has_issues;
+
+        // Lock left to the hero icon via `left_inset` and cap the flex group at `lock.max_width` so the right edge
+        // aligns above the Install button on wide windows and clamps cleanly beside Daru on narrower ones. The
+        // leading spacer, interior gap and any trailing space all stay draggable.
         div()
             .flex()
             .w_full()
             .min_w_0()
             .items_center()
-            .justify_center()
+            .when(lock.left_inset > 0.0, |d| d.child(div().flex_none().w(px(lock.left_inset))))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .max_w(px(560.0))
+                    .max_w(px(lock.max_width))
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
@@ -1508,12 +1556,15 @@ impl Render for DetailTitleBar {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .gap(px(6.0))
-                            .child(share_pill(copied, &t, cx))
+                            .h(px(28.0))
+                            .child(share_segment(copied, share_is_last, &t, cx))
+                            .children(github_url.map(|url| {
+                                link_segment("detail-github", icons::GITHUB, "Source", url, github_is_last, &t)
+                            }))
                             .children(
-                                github_url.map(|url| link_pill("detail-github", icons::GITHUB, "Source", url, &t)),
-                            )
-                            .children(issues_url.map(|url| link_pill("detail-issues", icons::BUG, "Report", url, &t))),
+                                issues_url
+                                    .map(|url| link_segment("detail-issues", icons::BUG, "Report", url, true, &t)),
+                            ),
                     ),
             )
             .into_any_element()
@@ -1540,16 +1591,27 @@ fn stat_chip(
         .child(label.into())
 }
 
-fn title_pill_base(id: &'static str, icon: icons::Lucide, label: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+/// Shared base for a segment in the joined titlebar action group. Each segment owns its own border and outer
+/// corner radii (matching `ToggleGroupItem`) so hover/active fills clip cleanly against the GPU rounded border
+/// instead of bleeding into square `overflow_hidden` corners.
+fn title_segment_base(
+    id: &'static str,
+    icon: icons::Lucide,
+    label: &'static str,
+    first: bool,
+    last: bool,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
         .flex()
         .items_center()
         .gap(px(6.0))
-        .rounded(radius::MD)
-        .border_1()
+        .h_full()
         .px(px(10.0))
-        .py(px(4.0))
+        .border_1()
+        .when(!first, |d| d.border_l_0())
+        .when(first, |d| d.rounded_tl(radius::MD).rounded_bl(radius::MD))
+        .when(last, |d| d.rounded_tr(radius::MD).rounded_br(radius::MD))
         .text_xs_tw()
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
@@ -1557,7 +1619,7 @@ fn title_pill_base(id: &'static str, icon: icons::Lucide, label: &'static str) -
         .child(label)
 }
 
-fn share_pill(copied: bool, t: &Tokens, cx: &mut Context<DetailTitleBar>) -> impl IntoElement {
+fn share_segment(copied: bool, last: bool, t: &Tokens, cx: &mut Context<DetailTitleBar>) -> impl IntoElement {
     let (icon, label, border, bg, text, hover_bg, hover_text) = if copied {
         let green = tw(Tw::Green, 400);
         (icons::CHECK, "Copied", alpha(green, 0.45), alpha(green, 0.14), green, alpha(green, 0.2), green)
@@ -1565,14 +1627,14 @@ fn share_pill(copied: bool, t: &Tokens, cx: &mut Context<DetailTitleBar>) -> imp
         (
             icons::SHARE_2,
             "Share",
-            alpha(t.border, 0.7),
+            alpha(t.border, 0.85),
             alpha(t.muted, 0.35),
             t.muted_foreground,
             alpha(t.accent, 0.55),
             t.foreground,
         )
     };
-    title_pill_base("detail-share", icon, label)
+    title_segment_base("detail-share", icon, label, true, last)
         .border_color(border)
         .bg(bg)
         .text_color(text)
@@ -1581,17 +1643,18 @@ fn share_pill(copied: bool, t: &Tokens, cx: &mut Context<DetailTitleBar>) -> imp
         .test_support()
 }
 
-fn link_pill(
+fn link_segment(
     id: &'static str,
     icon: icons::Lucide,
     label: &'static str,
     url: SharedString,
+    last: bool,
     t: &Tokens,
 ) -> impl IntoElement {
     let fg = t.foreground;
     let hover_bg = alpha(t.accent, 0.55);
-    title_pill_base(id, icon, label)
-        .border_color(alpha(t.border, 0.7))
+    title_segment_base(id, icon, label, false, last)
+        .border_color(alpha(t.border, 0.85))
         .bg(alpha(t.muted, 0.35))
         .text_color(t.muted_foreground)
         .hover(move |s| s.bg(hover_bg).text_color(fg))

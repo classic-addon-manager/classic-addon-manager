@@ -19,6 +19,7 @@ use gpui_kit::{
     MouseButton, ParentElement, Render, Styled, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 
+pub use self::sidebar::SIDEBAR_WIDTH;
 use self::sidebar::{OpenUpdateHandler, PageHandler, SidebarProps, sidebar};
 use self::titlebar::{TitleBar, TitleBarSlot, clear_slot};
 use self::user_bar::UserBar;
@@ -252,7 +253,7 @@ impl Render for Shell {
             cx,
         );
 
-        let overlay_w = CHAT_RAIL_WIDTH.min((viewport - 220.0 - 24.0).max(320.0));
+        let overlay_w = CHAT_RAIL_WIDTH.min((viewport - SIDEBAR_WIDTH - 24.0).max(320.0));
         let page_area = div()
             .relative()
             .flex()
