@@ -14,6 +14,7 @@ mod owned;
 mod publish_form;
 mod queries;
 mod review_status;
+mod sign_in_gate;
 mod statistics;
 mod submission_details;
 mod toolbar;
@@ -100,6 +101,8 @@ pub struct DeveloperPage {
     view: View,
     selection: Option<Selection>,
     pub(crate) scope: DeveloperScope,
+    /// Last observed Discord id (empty while signed out), used to react once per sign-in/sign-out transition.
+    auth_id: String,
     queries: Entity<DevQueries>,
     toolbar: Entity<DeveloperToolbar>,
     publish_form: Option<Entity<PublishAddonForm>>,
@@ -112,10 +115,10 @@ const POLL_INTERVAL: Duration = Duration::from_secs(60);
 impl DeveloperPage {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let queries = DevQueries::global(cx);
-        let authenticated = state::user(cx).read(cx).is_authenticated();
+        let auth_id = state::user(cx).read(cx).user.discord_id.clone();
         queries.update(cx, |q, cx| {
             q.begin_session();
-            if authenticated {
+            if !auth_id.is_empty() {
                 q.fetch_owned(cx);
             }
         });
@@ -130,7 +133,7 @@ impl DeveloperPage {
         })
         .detach();
         cx.observe(&state::user(cx), |this, _, cx| {
-            this.sync_slot(cx);
+            this.on_auth_change(cx);
             cx.notify();
         })
         .detach();
@@ -153,6 +156,7 @@ impl DeveloperPage {
             view: View::List,
             selection: None,
             scope: DeveloperScope::All,
+            auth_id,
             queries,
             toolbar,
             publish_form: None,
@@ -161,6 +165,29 @@ impl DeveloperPage {
         };
         this.sync_slot(cx);
         this
+    }
+
+    /// Reacts to sign-in, sign-out or account switches while the Developer page is open: drops stale forms/detail
+    /// views immediately and triggers an owned-addons fetch when a session becomes active.
+    fn on_auth_change(&mut self, cx: &mut Context<Self>) {
+        let current_id = &state::user(cx).read(cx).user.discord_id;
+        if current_id == &self.auth_id {
+            self.sync_slot(cx);
+            return;
+        }
+        self.auth_id = current_id.clone();
+        self.view = View::List;
+        self.selection = None;
+        self.scope = DeveloperScope::All;
+        self.publish_form = None;
+        self.detail = None;
+        if !self.auth_id.is_empty() {
+            self.queries.update(cx, |q, cx| {
+                q.begin_session();
+                q.fetch_owned(cx);
+            });
+        }
+        self.sync_slot(cx);
     }
 
     fn host(&self, cx: &Context<Self>) -> Host {
@@ -226,7 +253,7 @@ impl Render for DeveloperPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         if !state::user(cx).read(cx).is_authenticated() {
-            return div().into_any_element();
+            return sign_in_gate::render(cx);
         }
         if self.view == View::Form {
             self.ensure_form(window, cx);

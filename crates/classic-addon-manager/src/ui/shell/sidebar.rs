@@ -184,7 +184,6 @@ impl RenderOnce for SidebarItem {
 /// Inputs the shell passes to the sidebar each frame.
 pub struct SidebarProps {
     pub active: PageId,
-    pub authenticated: bool,
     pub updates_available_count: usize,
     pub update_available: bool,
     pub version: String,
@@ -204,7 +203,6 @@ pub fn sidebar(props: SidebarProps, cx: &App) -> impl IntoElement {
 
     let nav = PAGE_DEFINITIONS
         .iter()
-        .filter(|p| p.id != PageId::Developer || props.authenticated)
         .map(|p| {
             let id = p.id;
             let on_select = props.on_select.clone();

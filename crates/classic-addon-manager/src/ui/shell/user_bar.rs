@@ -7,13 +7,35 @@ use cam_ui::{
 };
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Rgba, StatefulInteractiveElement,
-    Styled, Transformation, Window, div, percentage, prelude::FluentBuilder as _, px,
+    Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Rgba, Stateful,
+    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, prelude::FluentBuilder as _, px,
 };
 
 use crate::{state, ui::chat::user_avatar};
 
 const DISCORD_AUTH_URL: &str = "https://discord.com/oauth2/authorize?client_id=1331010099916836914&response_type=code&redirect_uri=https%3A%2F%2Faac.gaijin.dev%2Fauth%2Fdiscord%2Fcallback2&scope=identify";
+
+/// Full-width Discord OAuth sign-in button shared by the sidebar account area and the Developer sign-in gate.
+pub fn discord_sign_in_button(id: &'static str) -> Stateful<Div> {
+    let discord: gpui_kit::Hsla = Rgba { r: 88.0 / 255.0, g: 101.0 / 255.0, b: 242.0 / 255.0, a: 1.0 }.into();
+    div()
+        .id(id)
+        .flex()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .gap(px(10.0))
+        .rounded(radius::LG)
+        .px(px(12.0))
+        .py(px(10.0))
+        .bg(alpha(discord, 0.9))
+        .text_color(gpui_kit::white())
+        .cursor_pointer()
+        .hover(move |s| s.bg(discord))
+        .on_click(|_, _, cx| cx.open_url(DISCORD_AUTH_URL))
+        .child(Icon::new(icons::DISCORD).size(px(16.0)).flex_shrink_0())
+        .child(div().text_sm_tw().font_weight(FontWeight::MEDIUM).child("Sign in with Discord"))
+}
 
 pub struct UserBar {
     menu_open: bool,
@@ -48,30 +70,11 @@ impl Render for UserBar {
 
         if !authenticated {
             self.menu_open = false;
-            let discord: gpui_kit::Hsla = Rgba { r: 88.0 / 255.0, g: 101.0 / 255.0, b: 242.0 / 255.0, a: 1.0 }.into();
             return div()
                 .w_full()
                 .px(px(12.0))
                 .pb(px(4.0))
-                .child(
-                    div()
-                        .id("discord-sign-in")
-                        .flex()
-                        .w_full()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(10.0))
-                        .rounded(radius::LG)
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .bg(alpha(discord, 0.9))
-                        .text_color(gpui_kit::white())
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(discord))
-                        .on_click(|_, _, cx| cx.open_url(DISCORD_AUTH_URL))
-                        .child(Icon::new(icons::DISCORD).size(px(16.0)).flex_shrink_0())
-                        .child(div().text_sm_tw().font_weight(FontWeight::MEDIUM).child("Sign in with Discord")),
-                )
+                .child(discord_sign_in_button("discord-sign-in"))
                 .into_any_element();
         }
 

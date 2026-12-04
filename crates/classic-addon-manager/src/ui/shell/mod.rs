@@ -23,6 +23,7 @@ pub use self::sidebar::SIDEBAR_WIDTH;
 use self::sidebar::{OpenUpdateHandler, PageHandler, SidebarProps, sidebar};
 use self::titlebar::{TitleBar, TitleBarSlot, clear_slot};
 use self::user_bar::UserBar;
+pub use self::user_bar::discord_sign_in_button;
 use super::chat::{AiChatRail, CHAT_DOCK_MIN_WIDTH, CHAT_RAIL_WIDTH, ChatContext};
 use super::icon_cache;
 use super::pages::{self, PageId, addons::AddonsPage};
@@ -206,11 +207,8 @@ impl Render for Shell {
             self.start(window, cx);
         }
         let authenticated = state::user(cx).read(cx).is_authenticated();
-        // Signing out leaves Developer and discards the Daru session immediately.
+        // Signing out discards the Daru session immediately.
         if !authenticated {
-            if self.active == PageId::Developer {
-                self.set_active(PageId::Dashboard, window, cx);
-            }
             self.chat = None;
             self.chat_open = false;
         }
@@ -242,7 +240,6 @@ impl Render for Shell {
         let sidebar = sidebar(
             SidebarProps {
                 active: self.active,
-                authenticated,
                 updates_available_count: addons.updates_available_count,
                 update_available: app_info.update_available(),
                 version: app_info.version.clone(),
