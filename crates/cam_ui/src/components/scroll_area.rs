@@ -26,13 +26,6 @@ struct FillOverlay {
     child: AnyElement,
 }
 
-impl IntoElement for FillOverlay {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui_kit::Element for FillOverlay {
     type RequestLayoutState = ();
     type PrepaintState = ();

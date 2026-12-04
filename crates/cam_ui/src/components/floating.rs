@@ -188,13 +188,6 @@ struct DeferredScope {
     child: AnyElement,
 }
 
-impl IntoElement for DeferredScope {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui_kit::Element for DeferredScope {
     type RequestLayoutState = ();
     type PrepaintState = ();
