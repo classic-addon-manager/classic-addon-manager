@@ -36,6 +36,9 @@ pub struct PerfCase {
     pub act: fn(&mut Stage),
     /// Runs before frame `n` is drawn.
     pub before_frame: fn(&mut Stage, usize),
+    /// Redraws the whole window each frame, as `window.refresh()` does. `false` draws only what `before_frame`
+    /// changed, as the running app does for a hover, a keystroke or an animation tick.
+    pub refresh: bool,
 }
 
 /// The scenes of `tests/local/scenes.rs`.

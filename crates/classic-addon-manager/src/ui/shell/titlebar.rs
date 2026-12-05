@@ -15,9 +15,9 @@ use cam_ui::{
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{IconNamed, InteractiveElementExt as _};
 use gpui_kit::{
-    AnyView, App, Decorations, Div, FontWeight, Global, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, RenderOnce, StatefulInteractiveElement, Styled, StyledImage as _, Window, WindowControlArea, div,
-    img, prelude::FluentBuilder as _, px, svg,
+    AnyElement, AnyView, App, Decorations, Div, FontWeight, Global, InteractiveElement, IntoElement, MouseButton,
+    ObjectFit, ParentElement, RenderOnce, StatefulInteractiveElement, Styled, StyledImage as _, Window,
+    WindowControlArea, div, img, prelude::FluentBuilder as _, px, svg,
 };
 
 use crate::assets::images;
@@ -78,13 +78,14 @@ impl gpui_kit::Render for DragState {
 
 #[derive(IntoElement)]
 pub struct TitleBar {
-    slot: Option<AnyView>,
+    /// The page toolbar, see [`set_slot`].
+    slot: Option<AnyElement>,
     /// `Some(open)` when the user is signed in and the Daru rail trigger should be shown, `None` when signed out.
     daru_open: Option<bool>,
 }
 
 impl TitleBar {
-    pub fn new(slot: Option<AnyView>, daru_open: Option<bool>) -> Self {
+    pub fn new(slot: Option<AnyElement>, daru_open: Option<bool>) -> Self {
         Self { slot, daru_open }
     }
 }

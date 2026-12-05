@@ -11,8 +11,8 @@ use cam_ui::{
 };
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    AnyElement, App, ElementId, IntoElement, ParentElement, SharedString, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, Context, ElementId, IntoElement, ParentElement, Render, Resource, SharedString, Styled, Window,
+    div, prelude::FluentBuilder as _, px, relative,
 };
 
 use super::{
@@ -23,14 +23,16 @@ use crate::{
     state::catalog::Catalog,
     ui::{
         addon_filter::{NEW_ADDON_DAYS, is_new_addon},
+        addon_icon::addon_icon_url,
         format::truncate_chars,
+        icon_cache,
     },
 };
 
 pub type RetryHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Viewport-derived layout inputs shared by the list rows, header and skeletons.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ListLayout {
     pub view_mode: AddonViewMode,
     pub cols: usize,
@@ -380,6 +382,32 @@ pub enum Row {
     },
 }
 
+/// Rows that are all as tall. A row's text is truncated or clamped and its parts have fixed or minimum heights, so
+/// only where a row sits (the ends of a section, the last grid row) changes its height. The banner's error wraps, but
+/// there is one banner.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RowClass {
+    Spacer,
+    Banner,
+    ListHeader,
+    Label(Section),
+    ListItem { first: bool, last: bool },
+    Grid { last: bool },
+}
+
+impl Row {
+    pub fn class(self) -> RowClass {
+        match self {
+            Row::Spacer => RowClass::Spacer,
+            Row::Banner => RowClass::Banner,
+            Row::ListHeader => RowClass::ListHeader,
+            Row::Label(section) => RowClass::Label(section),
+            Row::ListItem { first, last, .. } => RowClass::ListItem { first, last },
+            Row::Grid { last, .. } => RowClass::Grid { last },
+        }
+    }
+}
+
 /// Rows for `snapshot` in display order. `cols` is the grid column count.
 pub fn rows(snapshot: &Snapshot, view_mode: AddonViewMode, cols: usize) -> Vec<Row> {
     let (len, new) = (snapshot.items.len(), snapshot.new_count);
@@ -483,6 +511,51 @@ pub fn render_row(
         ),
     }
     .into_any_element()
+}
+
+/// One row of the list as its own view, drawn again from the last frame while it is unchanged: hovering a row
+/// redraws that row, not every row on screen. Made for one snapshot, row model and layout.
+pub struct RowView {
+    row: Row,
+    snapshot: Rc<Snapshot>,
+    layout: ListLayout,
+    on_open: OpenHandler,
+    on_retry: RetryHandler,
+    /// The catalog icons the row shows, for [`icon_cache::keep_shown`].
+    icons: Rc<[Resource]>,
+}
+
+impl RowView {
+    pub fn new(
+        row: Row,
+        snapshot: Rc<Snapshot>,
+        layout: ListLayout,
+        on_open: OpenHandler,
+        on_retry: RetryHandler,
+    ) -> Self {
+        let items = match row {
+            Row::ListItem { index, .. } => index..index + 1,
+            Row::Grid { start, end, .. } => start..end,
+            Row::Spacer | Row::Banner | Row::ListHeader | Row::Label(_) => 0..0,
+        };
+        let icons = items
+            .filter_map(|i| {
+                let entry = snapshot.catalog.entry(snapshot.items[i].source_index);
+                icon_cache::icon_resource(&addon_icon_url(entry.icon.as_deref(), None, None, false)?)
+            })
+            .collect();
+        Self { row, snapshot, layout, on_open, on_retry, icons }
+    }
+
+    pub fn icons(&self) -> Rc<[Resource]> {
+        self.icons.clone()
+    }
+}
+
+impl Render for RowView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        render_row(self.row, &self.snapshot, self.layout, &self.on_open, &self.on_retry, cx)
+    }
 }
 
 #[cfg(test)]

@@ -12,8 +12,8 @@ use cam_ui::{
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{IconNamed, animation::cubic_bezier};
 use gpui_kit::{
-    AnyView, App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    AnyView, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, Render, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 
 use crate::ui::pages::{PAGE_DEFINITIONS, PageId};
@@ -71,8 +71,9 @@ impl Track {
         lerp(self.from, self.target, cubic_bezier(0.4, 0.0, 0.2, 1.0)(p))
     }
 
+    /// Whether the value is still moving. A track created at its target never was.
     fn running(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.start) < self.dur
+        self.from != self.target && now.saturating_duration_since(self.start) < self.dur
     }
 
     /// Starts a new animation from the current value when `target` changed, so the value never jumps.
@@ -181,7 +182,7 @@ impl RenderOnce for SidebarItem {
     }
 }
 
-/// Inputs the shell passes to the sidebar each frame.
+/// What the sidebar shows besides its entries.
 pub struct SidebarProps {
     pub active: PageId,
     pub updates_available_count: usize,
@@ -195,7 +196,45 @@ pub struct SidebarProps {
 /// Fixed width of the navigation sidebar in logical pixels.
 pub const SIDEBAR_WIDTH: f32 = 220.0;
 
-pub fn sidebar(props: SidebarProps, cx: &App) -> impl IntoElement {
+/// The sidebar as a view, so the shell can draw it from the last frame while nothing in it changed.
+pub struct Sidebar {
+    props: SidebarProps,
+}
+
+impl Sidebar {
+    pub fn new(props: SidebarProps) -> Self {
+        Self { props }
+    }
+
+    /// Shows `active` as the current page, the update count and banner, and `version` when it is `Some`. Returns
+    /// whether that changed what the sidebar shows.
+    pub fn set(&mut self, active: PageId, updates: usize, update_available: bool, version: Option<String>) -> bool {
+        let p = &mut self.props;
+        let changed = p.active != active
+            || p.updates_available_count != updates
+            || p.update_available != update_available
+            || version.is_some();
+        p.active = active;
+        p.updates_available_count = updates;
+        p.update_available = update_available;
+        if let Some(version) = version {
+            p.version = version;
+        }
+        changed
+    }
+
+    pub fn version(&self) -> &str {
+        &self.props.version
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sidebar(&self.props, cx)
+    }
+}
+
+fn sidebar(props: &SidebarProps, cx: &App) -> impl IntoElement {
     let t = cx.tokens();
     let emerald = tw(Tw::Emerald, 500);
     let emerald_400 = tw(Tw::Emerald, 400);
@@ -255,7 +294,7 @@ pub fn sidebar(props: SidebarProps, cx: &App) -> impl IntoElement {
             )
         })
         // account area (`shell::user_bar`)
-        .child(div().w_full().child(props.user_bar))
+        .child(div().w_full().child(props.user_bar.clone()))
         // version footer
         .child(
             div().mx(px(12.0)).mb(px(12.0)).mt(px(2.0)).child(

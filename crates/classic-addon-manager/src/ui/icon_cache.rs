@@ -4,7 +4,9 @@
 //! [`DECODED_BUDGET`]. A dropped icon that comes back on screen is decoded again from disk.
 //!
 //! "On screen" is tracked per drawn frame of the app's one window (dialogs are layers of it), which [`frame_marker`]
-//! in the shell reports. Icons inside a cached view would need their visibility recorded when the view replays.
+//! in the shell reports. A cached shell pane drawn again from an earlier frame shows the icons it showed then, so
+//! icons shown since the oldest displayed pane last rendered stay loaded ([`set_panes`], [`pane_rendered`]). A cached
+//! view inside a pane that is drawn again while the pane renders reports its icons itself ([`keep_shown`]).
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -12,8 +14,8 @@ use std::sync::Arc;
 use cam_ui::http_cache::DiskCache;
 use cam_ui::http_client;
 use gpui_kit::{
-    App, AppContext as _, Canvas, Context, Entity, Global, ImageCache, ImageCacheError, ImageCacheItem, ImageSource,
-    Img, RenderImage, Resource, SharedString, SharedUri, Styled as _, Window, canvas, img,
+    App, AppContext as _, Canvas, Context, Entity, EntityId, Global, ImageCache, ImageCacheError, ImageCacheItem,
+    ImageSource, Img, RenderImage, Resource, SharedString, SharedUri, Styled as _, Window, canvas, img,
 };
 
 /// Catalog icons: `https://assets.gaijin.dev/icons/<uuid>.png`.
@@ -78,6 +80,55 @@ pub fn frame_marker() -> Canvas<()> {
     .absolute()
 }
 
+/// The cached shell panes on screen in the frame being drawn. Call on every frame, before the panes render.
+pub fn set_panes(panes: &[EntityId], cx: &mut App) {
+    let images = IconImages::global(cx);
+    images.update(cx, |images, _| {
+        let frame = images.frame;
+        images.panes.retain(|(pane, _)| panes.contains(pane));
+        for &pane in panes {
+            if !images.panes.iter().any(|&(p, _)| p == pane) {
+                images.panes.push((pane, frame));
+            }
+        }
+    });
+}
+
+/// Cached shell pane `pane` renders in the frame being drawn, rather than being drawn again from an earlier one. Only
+/// panes passed to [`set_panes`] count.
+pub fn pane_rendered(pane: EntityId, cx: &mut App) {
+    let images = IconImages::global(cx);
+    images.update(cx, |images, _| {
+        let frame = images.frame;
+        if let Some(entry) = images.panes.iter_mut().find(|(p, _)| *p == pane) {
+            entry.1 = frame;
+        }
+    });
+}
+
+/// The resource [`icon_img`] loads catalog icon `src` as, for [`keep_shown`]. `None` for any other URL.
+pub fn icon_resource(src: &str) -> Option<Resource> {
+    cdn_icon_id(src)?;
+    Some(Resource::Uri(SharedUri::from(src.to_string())))
+}
+
+/// `icons` are on screen in the frame being drawn, painted by a cached view drawn again from an earlier frame: keeps
+/// their pixels loaded like [`icon_img`] does, without starting a load (that happens where the view renders, so the
+/// load completing redraws it).
+pub fn keep_shown(icons: &[Resource], cx: &mut App) {
+    if icons.is_empty() {
+        return;
+    }
+    let Some(images) = cx.try_global::<GlobalIconImages>().map(|g| g.0.clone()) else { return };
+    images.update(cx, |images, _| {
+        for icon in icons {
+            if let Some(slot) = images.entries.get_mut(icon) {
+                slot.shown = images.frame;
+            }
+        }
+    });
+}
+
 /// The decoded catalog icons, shared by every catalog icon `img`. Loads start from [`Self::show`] when an icon is
 /// drawn on screen, [`ImageCache::load`] only hands out what is loaded or loading, so laying out a row that isn't
 /// drawn (the catalog measures every row) doesn't load its icon.
@@ -85,6 +136,8 @@ pub struct IconImages {
     entries: HashMap<Resource, Slot>,
     /// Counts drawn frames; `Slot::shown` is the last one an icon was on screen in.
     frame: u64,
+    /// The cached panes on screen and the frame each last rendered in.
+    panes: Vec<(EntityId, u64)>,
     /// Decoded bytes of the loaded entries.
     resident: usize,
     /// Entries still loading, or loaded since the last frame ended.
@@ -110,6 +163,7 @@ impl IconImages {
         let images = cx.new(|_| Self {
             entries: HashMap::new(),
             frame: 0,
+            panes: Vec::new(),
             resident: 0,
             unresolved: 0,
             frame_end_scheduled: false,
@@ -142,11 +196,13 @@ impl IconImages {
     }
 
     /// After a drawn frame: counts the loads that finished, then drops the decoded pixels of icons not shown in that
-    /// frame, longest unseen first, until all fit the budget. Failed loads stay, so a broken icon isn't fetched again
-    /// on every draw.
+    /// frame, nor since a pane on screen last rendered, longest unseen first, until all fit the budget. Failed loads
+    /// stay, so a broken icon isn't fetched again on every draw.
     fn end_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.frame_end_scheduled = false;
         let shown = self.frame;
+        // A pane drawn again from frame `f` still shows what it showed then.
+        let kept_since = self.panes.iter().map(|&(_, f)| f).fold(shown, u64::min);
         self.frame += 1;
         if self.unresolved > 0 {
             for slot in self.entries.values_mut().filter(|slot| slot.bytes.is_none()) {
@@ -163,7 +219,7 @@ impl IconImages {
         let mut idle: Vec<(u64, Resource)> = self
             .entries
             .iter()
-            .filter(|(_, slot)| slot.shown != shown && slot.bytes.is_some_and(|bytes| bytes > 0))
+            .filter(|(_, slot)| slot.shown < kept_since && slot.bytes.is_some_and(|bytes| bytes > 0))
             .map(|(resource, slot)| (slot.shown, resource.clone()))
             .collect();
         idle.sort_unstable_by_key(|&(shown, _)| shown);

@@ -143,8 +143,9 @@ impl AiChatRail {
         }
     }
 
-    pub fn set_docked(&mut self, docked: bool) {
-        self.docked = docked;
+    /// Docks the rail in-flow or overlays it on the page. Returns whether that changed.
+    pub fn set_docked(&mut self, docked: bool) -> bool {
+        std::mem::replace(&mut self.docked, docked) != docked
     }
 
     /// Focuses the input unless it is disabled because a reply is pending.

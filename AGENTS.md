@@ -12,7 +12,7 @@ data it needs, then render it.
 | `just shot [FILTER]` | Renders scenes to `target/harness/<renderer>/shots/<scene>/actual.png` |
 | `just shot-baseline` / `just shot-diff` | Saves renders as a baseline / compares against it, writes `diff.png` |
 | `just test-ui [FILTER]` | Behaviour tests |
-| `just perf-baseline` / `just perf` | Saves frame times / fails when a case is 15% slower |
+| `just perf-baseline` / `just perf` | Saves frame times and heap / fails when a case is 15% slower or holds 15% more heap |
 | `just linux <recipe>` | Runs a recipe in the Linux container |
 
 Filters match part of a scene or case name. A filter with no match lists them all.
@@ -68,6 +68,10 @@ fn up_to_date_addon_has_no_update() {
 - `World::reply` replaces or adds any server answer. Requests nothing answers are listed in `unanswered_requests`.
 - Elements are found by id only when their builder calls `.test_support()` after `.id(...)`.
 - `report.json` also flags `settled: false` (still animating).
+- `CAM_DIRTY_FRAMES=1 just shot-diff` draws and captures only what changed, as the app does, instead of the whole
+  window: a cached view that misses an update shows in the diff.
+- A `PerfCase` with `refresh: false` times frames that redraw only what its `before_frame` changed (hover, typing).
+- `perf` reports `heap_kib` (what the open case holds on the Rust heap) and `allocs_per_frame`.
 - The clock is frozen at 2026-06-15 12:00 UTC. Read time through `cam_core::clock`, never `Utc::now()` or `Local`.
 - Baselines are per machine and stay in `target/`.
 - App log: `target/harness/<renderer>/app.log`.

@@ -15,6 +15,12 @@ fn seed() -> u64 {
     std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 
+/// Whether the harness redraws the whole window on each frame. `CAM_DIRTY_FRAMES=1` draws only what changed, as the
+/// running app does, so a shot shows what a cached view failed to redraw.
+fn full_redraw() -> bool {
+    std::env::var_os("CAM_DIRTY_FRAMES").is_none()
+}
+
 fn text_system() -> Arc<dyn PlatformTextSystem> {
     thread_local! {
         // One per thread: building a platform for each app would leak its threads on Linux.
@@ -122,18 +128,32 @@ impl Driver {
         self.run_until_parked();
     }
 
-    /// Lays out and paints a full frame of `window`.
-    pub fn draw(&mut self, window: AnyWindowHandle) {
+    /// Runs what the window asked to do on its next frame (animations, `on_next_frame`), as the platform does before
+    /// it draws one. The harness has no frame loop of its own.
+    pub fn next_frame(&mut self, window: AnyWindowHandle) {
         self.update_window(window, |window, cx| {
-            window.refresh();
+            window.simulate_next_frame(cx);
+        });
+    }
+
+    /// Lays out and paints a full frame of `window` (see [`full_redraw`]).
+    pub fn draw(&mut self, window: AnyWindowHandle) {
+        self.next_frame(window);
+        self.update_window(window, |window, cx| {
+            if full_redraw() {
+                window.refresh();
+            }
             window.draw(cx).clear(cx);
         });
     }
 
-    /// Draws a full frame of `window` and reads its pixels back.
+    /// Draws a full frame of `window` (see [`full_redraw`]) and reads its pixels back.
     pub fn capture(&mut self, window: AnyWindowHandle) -> anyhow::Result<RgbaImage> {
+        self.next_frame(window);
         self.update_window(window, |window, cx| {
-            window.refresh();
+            if full_redraw() {
+                window.refresh();
+            }
             window.draw(cx).clear(cx);
             window.render_to_image()
         })

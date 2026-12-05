@@ -1,6 +1,7 @@
 //! Root view: title bar, 220 px sidebar, active page, adaptive Daru companion rail and the
 //! dialog backdrop. It also owns the sidebar's account area and the dialogs shown at startup (app update, Ko-fi).
 mod app_update_dialog;
+mod pane;
 mod sidebar;
 mod support_dialog;
 pub mod titlebar;
@@ -15,12 +16,13 @@ use cam_ui::{
 };
 use gpui_kit::base::Root;
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyView, App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, Render, Styled, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 
+use self::pane::Pane;
 pub use self::sidebar::SIDEBAR_WIDTH;
-use self::sidebar::{OpenUpdateHandler, PageHandler, SidebarProps, sidebar};
+use self::sidebar::{PageHandler, Sidebar, SidebarProps};
 use self::titlebar::{TitleBar, TitleBarSlot, clear_slot};
 use self::user_bar::UserBar;
 pub use self::user_bar::discord_sign_in_button;
@@ -52,11 +54,16 @@ pub struct Shell {
     active: PageId,
     started: bool,
     page: Option<AnyView>,
-    user_bar: Option<AnyView>,
+    /// `page` as a cached pane, see [`pane`].
+    page_pane: Option<Entity<Pane>>,
+    /// The sidebar view and the cached pane showing it.
+    sidebar: Option<(Entity<Sidebar>, Entity<Pane>)>,
     /// The Daru rail entity lives as long as the signed-in session so the conversation survives closing and switching
-    /// pages. Dropped on sign-out.
-    chat: Option<Entity<AiChatRail>>,
+    /// pages. Dropped on sign-out. The pane shows it.
+    chat: Option<(Entity<AiChatRail>, Entity<Pane>)>,
     chat_open: bool,
+    /// The title bar slot (see [`titlebar::set_slot`]) as a cached pane, with the entity id of the view it shows.
+    slot_pane: Option<(gpui_kit::EntityId, Entity<Pane>)>,
     /// Addon of a `classicaddonmanager://addon/` link that arrived before [`Shell::start`], opened by it.
     pending_addon: Option<String>,
 }
@@ -73,9 +80,11 @@ impl Shell {
             active: PageId::Dashboard,
             started: false,
             page: None,
-            user_bar: None,
+            page_pane: None,
+            sidebar: None,
             chat: None,
             chat_open: false,
+            slot_pane: None,
             pending_addon: None,
         }
     }
@@ -93,8 +102,8 @@ impl Shell {
         }
         clear_slot(cx);
         self.active = id;
-        self.page = Some(pages::build_page(id, window, cx));
-        if let Some(chat) = &self.chat {
+        self.set_page(pages::build_page(id, window, cx), cx);
+        if let Some((chat, _)) = &self.chat {
             chat.update(cx, |c, cx| c.set_active_page(id, cx));
         }
         cx.notify();
@@ -131,13 +140,19 @@ impl Shell {
         self.page.as_ref().and_then(|p| p.clone().downcast::<AddonsPage>().ok())
     }
 
+    fn set_page(&mut self, page: AnyView, cx: &mut App) {
+        self.page_pane = Some(Pane::new(page.clone(), page_pane_root, cx));
+        self.page = Some(page);
+    }
+
     fn ensure_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<AiChatRail> {
-        if let Some(chat) = &self.chat {
+        if let Some((chat, _)) = &self.chat {
             return chat.clone();
         }
         let active = self.active;
         let chat = cx.new(|cx| AiChatRail::new(active, window, cx));
-        self.chat = Some(chat.clone());
+        let pane = Pane::new(chat.clone().into(), chat_pane_root, cx);
+        self.chat = Some((chat.clone(), pane));
         chat
     }
 
@@ -160,7 +175,7 @@ impl Shell {
             return;
         }
         self.chat_open = false;
-        if let Some(chat) = &self.chat {
+        if let Some((chat, _)) = &self.chat {
             chat.update(cx, |c, cx| c.on_closed(cx));
         }
         set_docked_chat_width(0.0, cx);
@@ -185,8 +200,24 @@ impl Shell {
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.started = true;
-        self.page = Some(pages::build_page(self.active, window, cx));
-        self.user_bar = Some(cx.new(|cx| UserBar::new(window, cx)).into());
+        self.set_page(pages::build_page(self.active, window, cx), cx);
+        let user_bar: AnyView = cx.new(|cx| UserBar::new(window, cx)).into();
+        let this = cx.entity();
+        let on_select: PageHandler =
+            Rc::new(move |id, window, cx| this.update(cx, |s, cx| s.set_active(id, window, cx)));
+        let sidebar = cx.new(|_| {
+            Sidebar::new(SidebarProps {
+                active: self.active,
+                updates_available_count: 0,
+                update_available: false,
+                version: String::new(),
+                user_bar,
+                on_select,
+                on_open_update: Rc::new(app_update_dialog::open),
+            })
+        });
+        let pane = Pane::new(sidebar.clone().into(), sidebar_pane_root, cx);
+        self.sidebar = Some((sidebar, pane));
         show_startup_dialogs(window, cx);
         if let Some(name) = self.pending_addon.take() {
             // `start` runs inside `render`: open the addon after this frame.
@@ -218,39 +249,46 @@ impl Render for Shell {
         let chat_docked = chat_open && viewport >= CHAT_DOCK_MIN_WIDTH;
         set_docked_chat_width(if chat_docked { CHAT_RAIL_WIDTH } else { 0.0 }, cx);
 
-        let chat_view = if chat_open {
-            let chat = self.ensure_chat(window, cx);
-            chat.update(cx, |c, _| c.set_docked(chat_docked));
-            Some(chat)
+        let mut chat_view = if chat_open {
+            self.ensure_chat(window, cx);
+            let (chat, pane) = self.chat.clone().expect("the chat was just ensured");
+            let docked_changed = chat.update(cx, |c, _| c.set_docked(chat_docked));
+            Some(pane::element(&pane, !docked_changed))
         } else {
             None
         };
-
-        let addons = state::addons(cx).read(cx);
-        let app_info = state::app_info(cx).read(cx);
         let slot = cx.try_global::<TitleBarSlot>().and_then(|s| s.0.clone());
+        self.slot_pane = slot.map(|view| match self.slot_pane.take() {
+            Some((id, pane)) if id == view.entity_id() => (id, pane),
+            _ => (view.entity_id(), Pane::new(view, slot_pane_root, cx)),
+        });
+        let panes: Vec<_> = self
+            .page_pane
+            .iter()
+            .chain(self.chat.as_ref().filter(|_| chat_open).map(|(_, pane)| pane))
+            .chain(self.slot_pane.as_ref().map(|(_, pane)| pane))
+            .map(|pane| pane.entity_id())
+            .collect();
+        icon_cache::set_panes(&panes, cx);
 
-        let this = cx.entity();
-        let on_select: PageHandler = {
-            let this = this.clone();
-            Rc::new(move |id, window, cx| this.update(cx, |s, cx| s.set_active(id, window, cx)))
-        };
-        let on_open_update: OpenUpdateHandler = Rc::new(app_update_dialog::open);
-
-        let sidebar = sidebar(
-            SidebarProps {
-                active: self.active,
-                updates_available_count: addons.updates_available_count,
-                update_available: app_info.update_available(),
-                version: app_info.version.clone(),
-                user_bar: self.user_bar.clone().unwrap(),
-                on_select,
-                on_open_update,
-            },
-            cx,
-        );
+        let (sidebar, sidebar_pane) = self.sidebar.clone().expect("the shell has started");
+        let info = state::app_info(cx).read(cx);
+        let update_available = info.update_available();
+        let version = (sidebar.read(cx).version() != info.version).then(|| info.version.clone());
+        let updates = state::addons(cx).read(cx).updates_available_count;
+        let active = self.active;
+        let sidebar_changed = sidebar.update(cx, |s, _| s.set(active, updates, update_available, version));
+        let sidebar = div()
+            .flex_none()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .min_h_0()
+            .child(pane::element(&sidebar_pane, !sidebar_changed));
 
         let overlay_w = CHAT_RAIL_WIDTH.min((viewport - SIDEBAR_WIDTH - 24.0).max(320.0));
+        // The catalog caches its rows itself. gpui renders everything inside a cached view that renders again, cached
+        // views included, so a pane around it would rebuild every row whenever one row is hovered.
+        let page_reuse = !self.addons_page().is_some_and(|page| page.read(cx).shows_list());
         let page_area = div()
             .relative()
             .flex()
@@ -259,12 +297,12 @@ impl Render for Shell {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .children(self.page.clone())
+            .children(self.page_pane.as_ref().map(|pane| pane::element(pane, page_reuse)))
             // Compact windows (< 1360 px): Daru overlays the right side of the page without covering the sidebar or
             // titlebar, and without squashing Dashboard or Addon Browser layouts. `occlude()` blocks pointer hits and
             // scrolling from passing through to the page underneath.
             .when(!chat_docked, |d| {
-                d.when_some(chat_view.clone(), |d, chat| {
+                d.when_some(chat_view.take(), |d, chat| {
                     d.child(
                         div()
                             .absolute()
@@ -322,7 +360,10 @@ impl Render for Shell {
                     cx.stop_propagation();
                 }
             }))
-            .child(TitleBar::new(slot, authenticated.then_some(chat_open)))
+            .child(TitleBar::new(
+                self.slot_pane.as_ref().map(|(_, pane)| pane::element(pane, true)),
+                authenticated.then_some(chat_open),
+            ))
             .child(workspace)
             // dims the page while a dialog is open, dialogs draw above it
             .children(dialog::backdrop(window, cx))
@@ -388,4 +429,24 @@ pub fn open_catalog_addon(manifest: AddonManifest, window: &mut Window, cx: &mut
 /// catalog has loaded. Toasts when the catalog has no such addon.
 pub fn open_addon_named(name: String, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, |shell, window, cx| shell.open_addon_named(name, window, cx));
+}
+
+/// The box the page had inside the page area before it was a cached pane: a flex column item.
+fn page_pane_root() -> Div {
+    div().flex().flex_col().size_full().min_w_0().min_h_0()
+}
+
+/// The box the Daru rail had inside its overlay or dock container.
+fn chat_pane_root() -> Div {
+    div().size_full()
+}
+
+/// The box the sidebar fills: its fixed-width column in the workspace row.
+fn sidebar_pane_root() -> Div {
+    div().size_full()
+}
+
+/// The box the page toolbar had inside the title bar slot: an item of a vertically centred row.
+fn slot_pane_root() -> Div {
+    div().flex().items_center().size_full()
 }

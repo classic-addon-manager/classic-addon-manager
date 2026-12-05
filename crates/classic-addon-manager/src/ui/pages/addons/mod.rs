@@ -6,7 +6,7 @@ mod list;
 mod stats;
 mod toolbar;
 
-use std::{rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use cam_core::{
     api::AddonManifest,
@@ -19,8 +19,8 @@ use cam_ui::{
     toast,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, IntoElement, ListAlignment, ListState, ParentElement, Render,
-    Styled, Task, Window, div, list, px,
+    AnyElement, App, AppContext as _, AvailableSpace, Context, ElementId, Entity, IntoElement, ListAlignment,
+    ListState, ParentElement, Pixels, Render, StyleRefinement, Styled, Task, Window, canvas, div, list, px, size,
 };
 
 pub(crate) use self::catalog::{ALL_TAG, catalog};
@@ -28,12 +28,18 @@ pub(crate) use self::detail::{AddonDetailView, DetailTitleBar};
 
 use self::{
     catalog::CatalogState,
-    list::{ListLayout, RetryHandler, Row, Snapshot, grid_columns, render_row, rows as build_rows, static_view},
+    list::{
+        ListLayout, RetryHandler, Row, RowClass, RowView, Snapshot, grid_columns, render_row, rows as build_rows,
+        static_view,
+    },
     toolbar::AddonsToolbar,
 };
 use crate::{
     state,
-    ui::shell::{self, DockedChatWidth, SIDEBAR_WIDTH, titlebar},
+    ui::{
+        icon_cache,
+        shell::{self, DockedChatWidth, SIDEBAR_WIDTH, titlebar},
+    },
 };
 
 /// Widest the page content may get for a window of this width: the largest of 640, 768, 1024, 1280 and 1536 px that
@@ -48,6 +54,108 @@ fn remeasure(list_state: &ListState, rows: usize) {
     let top = list_state.logical_scroll_top();
     list_state.reset(rows);
     list_state.scroll_to(top);
+}
+
+/// Hands `list` its measuring pass without building every row. After a `reset`, and in a frame with a new width,
+/// `measure_all` lays out every row in one frame (so the scrollbar shows the full length), and gpui keeps the memory
+/// of that frame's elements for good. Rows of one [`RowClass`] are equally tall, so the
+/// pass builds and measures the first row of each class and gives the others an empty box of its height. Debug builds
+/// build every row and assert that.
+///
+/// This follows gpui's `list`: in such a frame it measures every row, in order, before it lays out the visible ones.
+/// [`RowMeasure::frame`] runs in a canvas before the list and expects the pass when the list will make one, a call
+/// out of order ends it, so rows outside the pass are always built.
+#[derive(Default)]
+struct RowMeasure {
+    /// Width the list lays its rows out at, as of the last frame.
+    width: Option<Pixels>,
+    /// The list was reset since the last frame.
+    reset: bool,
+    /// The next row of the measuring pass, while one runs.
+    next: Option<usize>,
+    heights: Vec<(RowClass, Pixels)>,
+}
+
+impl RowMeasure {
+    /// The list prepaints next, at `width`.
+    fn frame(&mut self, width: Pixels) {
+        let measures = self.reset || self.width != Some(width);
+        self.reset = false;
+        self.width = Some(width);
+        self.next = measures.then_some(0);
+        if measures {
+            self.heights.clear();
+        }
+    }
+
+    /// Height of the rows of `class`, once measured at the current width.
+    fn height(&self, class: RowClass) -> Option<Pixels> {
+        self.heights.iter().find(|(c, _)| *c == class).map(|&(_, h)| h)
+    }
+}
+
+/// The row views of the list by row index, for the snapshot, row model and layout they were made for.
+#[derive(Default)]
+struct RowViews {
+    made_for: Option<(Rc<Snapshot>, Rc<Vec<Row>>, ListLayout)>,
+    views: HashMap<usize, Entity<RowView>>,
+}
+
+impl RowViews {
+    /// Drops the views when they were made for other rows.
+    fn sync(&mut self, snapshot: &Rc<Snapshot>, rows: &Rc<Vec<Row>>, layout: ListLayout) {
+        let current = self
+            .made_for
+            .as_ref()
+            .is_some_and(|(s, r, l)| Rc::ptr_eq(s, snapshot) && Rc::ptr_eq(r, rows) && *l == layout);
+        if !current {
+            self.views.clear();
+            self.made_for = Some((snapshot.clone(), rows.clone(), layout));
+        }
+    }
+}
+
+/// Row `ix` when the list asks for it in its measuring pass: an empty box as tall as the row. `None` outside the pass.
+#[allow(clippy::too_many_arguments, reason = "the arguments of `render_row`, plus the measuring state")]
+fn measured_row(
+    measure: &RefCell<RowMeasure>,
+    ix: usize,
+    rows: &[Row],
+    snapshot: &Snapshot,
+    layout: ListLayout,
+    on_open: &item::OpenHandler,
+    on_retry: &RetryHandler,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let (class, known, width) = {
+        let mut m = measure.borrow_mut();
+        if m.next != Some(ix) {
+            m.next = None;
+            return None;
+        }
+        m.next = (ix + 1 < rows.len()).then_some(ix + 1);
+        let class = rows[ix].class();
+        let known = m.height(class);
+        (class, known, m.width?)
+    };
+    let height = match known {
+        Some(height) if !cfg!(debug_assertions) => height,
+        _ => {
+            let mut row = render_row(rows[ix], snapshot, layout, on_open, on_retry, cx);
+            let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+            let height = row.layout_as_root(space, window, cx).height;
+            debug_assert!(
+                known.is_none_or(|k| k == height),
+                "catalog row {ix} ({class:?}) is {height:?} tall, the first of its class {known:?}: see `RowMeasure`",
+            );
+            if known.is_none() {
+                measure.borrow_mut().heights.push((class, height));
+            }
+            height
+        }
+    };
+    Some(div().w_full().h(height).into_any_element())
 }
 
 /// The filtered order for a catalog revision, filter revision and sort. Kept apart from [`ListView`] so an empty result
@@ -82,6 +190,8 @@ pub struct AddonsPage {
     list_state: ListState,
     filtered: Option<Filtered>,
     view: Option<ListView>,
+    measure: Rc<RefCell<RowMeasure>>,
+    row_views: Rc<RefCell<RowViews>>,
 }
 
 impl AddonsPage {
@@ -94,11 +204,26 @@ impl AddonsPage {
         cx.observe_global::<DockedChatWidth>(|_, cx| cx.notify()).detach();
         // Fetch the catalog unless it is recent enough
         state::catalog::ensure(cx);
-        // Measure every row on the first layout after a reset (cheap for ~100 rows) so the scrollbar thumb reflects the
-        // full content height from the start instead of growing as rows come into view. Elements are still only
-        // painted for visible rows; render a few hundred px beyond the viewport so scrolling does not pop in.
+        // Measure every row on the first layout after a reset so the scrollbar thumb reflects the full content height
+        // from the start instead of growing as rows come into view (cheaply, see `RowMeasure`). Elements are still
+        // only painted for visible rows, render a few hundred px beyond the viewport so scrolling does not pop in.
         let list_state = ListState::new(0, ListAlignment::Top, px(400.0)).measure_all();
-        Self { catalog, toolbar, detail: None, pending_detail: None, list_state, filtered: None, view: None }
+        Self {
+            catalog,
+            toolbar,
+            detail: None,
+            pending_detail: None,
+            list_state,
+            filtered: None,
+            view: None,
+            measure: Rc::default(),
+            row_views: Rc::default(),
+        }
+    }
+
+    /// The page shows the catalog rather than an addon's detail view. Its rows are cached views of their own then.
+    pub fn shows_list(&self) -> bool {
+        self.detail.is_none()
     }
 
     /// Opens the editorial detail view for `manifest`, swapping the titlebar slot to the detail breadcrumb bar.
@@ -244,22 +369,50 @@ impl Render for AddonsPage {
             let resorted = self.view.as_ref().is_some_and(|v| v.sort != sort);
             if resorted || self.view.as_ref().map(|v| &*v.rows) != Some(&*rows) {
                 self.list_state.reset(rows.len());
+                self.measure.borrow_mut().reset = true;
             } else if width_changed {
                 remeasure(&self.list_state, rows.len());
+                self.measure.borrow_mut().reset = true;
             }
             self.view =
                 Some(ListView { rev: state.rev, indices, view_mode, sort, cols, viewport: page_width, snapshot, rows });
         } else if width_changed && let Some(v) = self.view.as_mut() {
             v.viewport = page_width;
             remeasure(&self.list_state, v.rows.len());
+            self.measure.borrow_mut().reset = true;
         }
         let view = self.view.as_ref().expect("list view was just built");
         let (snapshot, rows) = (view.snapshot.clone(), view.rows.clone());
 
-        let rows_list = list(self.list_state.clone(), move |ix, _window, cx| {
-            render_row(rows[ix], &snapshot, layout, &on_open, &on_retry, cx)
+        let measure = self.measure.clone();
+        let row_views = self.row_views.clone();
+        row_views.borrow_mut().sync(&snapshot, &rows, layout);
+        let rows_list = list(self.list_state.clone(), move |ix, window, cx| {
+            if let Some(row) = measured_row(&measure, ix, &rows, &snapshot, layout, &on_open, &on_retry, window, cx) {
+                return row;
+            }
+            // A cached view lays out as its style alone, so it takes the height of its row class.
+            let Some(height) = measure.borrow().height(rows[ix].class()) else {
+                return render_row(rows[ix], &snapshot, layout, &on_open, &on_retry, cx);
+            };
+            let view = row_views
+                .borrow_mut()
+                .views
+                .entry(ix)
+                .or_insert_with(|| {
+                    cx.new(|_| RowView::new(rows[ix], snapshot.clone(), layout, on_open.clone(), on_retry.clone()))
+                })
+                .clone();
+            // Its icons are on screen even when it is drawn from an earlier frame.
+            icon_cache::keep_shown(&view.read(cx).icons(), cx);
+            view.cached(StyleRefinement::default().w_full().h(height)).into_any_element()
         })
         .size_full();
+        // Prepaints before the list, at its width.
+        let measure = self.measure.clone();
+        let measure_probe = canvas(move |bounds, _, _| measure.borrow_mut().frame(bounds.size.width), |_, (), _, _| {})
+            .absolute()
+            .inset_0();
         let key = ElementId::from(("addon-list", view_mode as usize));
 
         div()
@@ -274,16 +427,11 @@ impl Render for AddonsPage {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .child(
-                        div().flex().justify_center().size_full().child(
-                            div()
-                                .w_full()
-                                .h_full()
-                                .when_some(container_bp, |d, max| d.max_w(px(max)))
-                                .px(px(16.0))
-                                .child(fade_in(div().size_full().child(rows_list), key, VIEW_FADE_DURATION)),
+                    .child(div().flex().justify_center().size_full().child(
+                        div().w_full().h_full().when_some(container_bp, |d, max| d.max_w(px(max))).px(px(16.0)).child(
+                            fade_in(div().size_full().child(measure_probe).child(rows_list), key, VIEW_FADE_DURATION),
                         ),
-                    )
+                    ))
                     .child(scrollbar_overlay("addons-scrollbar", &self.list_state, ScrollbarAxis::Vertical)),
             )
             .into_any_element()
