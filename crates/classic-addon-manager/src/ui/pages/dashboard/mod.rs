@@ -237,17 +237,31 @@ impl DashboardPage {
     }
 }
 
+/// The installed addon `name` and the newer release the last update check found for it, if any.
+pub(crate) fn available_update<'a>(name: &str, cx: &'a App) -> Option<(&'a Addon, &'a Release)> {
+    let store = state::addons(cx).read(cx);
+    let installed = store.installed_addons.iter().find(|a| a.name == name)?;
+    let release = store.latest_releases.get(name)?;
+    addon::has_update(installed, release).then_some((installed, release))
+}
+
+fn owned_update(name: &str, cx: &App) -> Option<(Addon, Release)> {
+    available_update(name, cx).map(|(installed, release)| (installed.clone(), release.clone()))
+}
+
+/// Opens the update dialog of the installed addon `name` when it has an update. The update is looked up at call
+/// time, so an addon updated since the caller drew opens nothing.
+pub(crate) fn open_update(name: &str, window: &mut Window, cx: &mut App) {
+    if let Some((installed, release)) = owned_update(name, cx) {
+        update_dialog::open(installed, release, window, cx);
+    }
+}
+
 /// Selects the installed addon `addon` on the dashboard and, when it has an update, opens the update dialog with that
 /// update's release notes. The update is looked up at call time, so an addon updated since the caller drew stays
 /// on its details.
 pub(crate) fn inspect(addon: Addon, window: &mut Window, cx: &mut App) {
-    let target = {
-        let store = state::addons(cx).read(cx);
-        store.installed_addons.iter().find(|a| a.name == addon.name).and_then(|installed| {
-            let release = store.latest_releases.get(&installed.name)?;
-            addon::has_update(installed, release).then(|| (installed.clone(), release.clone()))
-        })
-    };
+    let target = owned_update(&addon.name, cx);
     model(cx).update(cx, |m, cx| m.set_selected(Some(addon), cx));
     shell::navigate(PageId::Dashboard, window, cx);
     if let Some((installed, release)) = target {

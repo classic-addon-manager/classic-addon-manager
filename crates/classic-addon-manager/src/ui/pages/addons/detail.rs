@@ -20,7 +20,10 @@ use cam_core::{
 use cam_ui::{
     anim::{VIEW_FADE_DURATION, fade_in},
     components::{
-        Button, ButtonSize, ButtonVariant, Readme, ScrollbarAxis, Skeleton, floating::window_area, scrollbar_overlay,
+        Button, ButtonSize, ButtonVariant, Readme, ScrollbarAxis, Skeleton,
+        alert_dialog::{self, AlertSpec},
+        floating::window_area,
+        scrollbar_overlay,
     },
     icons,
     theme::{Tokens, TokensExt, Tw, TwText, alpha, radius, shadow_lg_tinted, shadow_md, tw},
@@ -50,6 +53,7 @@ use crate::{
         chat::ChatContext,
         dependency_notify::notify_dependency_result,
         format::{days_ago, format_to_local_date},
+        pages::dashboard,
         rating_buttons::RatingButtons,
         shell::{self, DockedChatWidth, titlebar::NoDrag as _},
     },
@@ -61,6 +65,9 @@ const CONTENT_MAX_WIDTH: f32 = 1024.0;
 const CONTENT_PADDING_X: f32 = 28.0;
 const BANNER_HEIGHT: f32 = 180.0;
 const SHARE_COPIED_DURATION: Duration = Duration::from_secs(2);
+/// Every state of the main action (Install, Update, Uninstall, progress) is at least this wide, so switching between
+/// them doesn't shift the buttons to its left. Fits `Downloading 100%`.
+const ACTION_MIN_WIDTH: f32 = 144.0;
 
 /// Callback that closes the detail view and returns to the catalog list.
 pub type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -293,7 +300,8 @@ impl AddonDetailView {
     }
 
     /// Starts the release, README and catalog lookups of the shown addon. A failed release or dependency lookup is
-    /// toasted here, while the addon is still shown, so list hover prefetching stays silent.
+    /// toasted here, while the addon is still shown, so list hover prefetching stays silent. A release the server
+    /// doesn't have is not a failure: the install button says so.
     fn start_queries(&mut self, cx: &mut Context<Self>) {
         let manifest = Arc::clone(&self.manifest);
         let release = state::queries::release(cx).update(cx, |q, cx| q.fetch(manifest.name.clone(), cx));
@@ -303,7 +311,7 @@ impl AddonDetailView {
         }
         let catalog = (!manifest.dependencies.is_empty()).then(|| catalog::fetch(cx));
         cx.spawn(async move |this, cx| {
-            let release_failed = release.await.is_err();
+            let release_failed = release.await.err().is_some_and(|e| !e.is_not_found());
             let catalog = match catalog {
                 Some(task) => Some(task.await),
                 None => None,
@@ -396,14 +404,6 @@ impl AddonDetailView {
         if self.is_processing(cx) {
             return;
         }
-        if self.installed(cx) {
-            toast::show(cx, Toast::new("Already installed", format!("{} is already installed.", self.manifest.alias)));
-            return;
-        }
-        if self.release(cx).ready().is_none() {
-            toast::show(cx, Toast::new("Error", "Cannot install addon without a release.").icon(icons::TRIANGLE_ALERT));
-            return;
-        }
         let manifest = Arc::clone(&self.manifest);
         let install =
             state::addons(cx).update(cx, |store, cx| store.install((*manifest).clone(), "latest".to_string(), cx));
@@ -452,6 +452,24 @@ impl AddonDetailView {
         .detach();
     }
 
+    fn confirm_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        alert_dialog::confirm(
+            window,
+            cx,
+            AlertSpec::new(
+                format!("Uninstall {}?", self.manifest.alias),
+                "This deletes its folder from your game's Addon folder, along with anything it saved there. You can \
+                 install it again from the catalog.",
+            )
+            .confirm_label("Uninstall")
+            .destructive(true)
+            .on_confirm(move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.uninstall(cx));
+            }),
+        );
+    }
+
     fn sync_scroll_top(&mut self, cx: &mut Context<Self>) {
         let y: f32 = (-self.scroll.offset().y).into();
         let visible = y > SHOW_SCROLL_TOP_AFTER;
@@ -483,6 +501,14 @@ impl AddonDetailView {
         let has_banner = banner.is_some();
         let icon_url = crate::ui::addon_icon::addon_icon_url(manifest.icon.as_deref(), None, None, false);
         let authenticated = state::user(cx).read(cx).is_authenticated();
+        // An installed copy shows its own version, so an outdated one doesn't read as the latest.
+        let version: Option<SharedString> = state::addons(cx)
+            .read(cx)
+            .installed_addons
+            .iter()
+            .find(|a| a.name == manifest.name && a.is_managed && !a.version.is_empty())
+            .map(|a| a.version.clone().into())
+            .or_else(|| release.ready().map(|r| r.tag_name.clone()));
 
         let is_recent_release =
             release.ready().and_then(|r| r.published_at).is_some_and(|dt| days_ago(&dt) < RECENT_RELEASE_DAYS);
@@ -579,7 +605,7 @@ impl AddonDetailView {
                                     .text_color(fg)
                                     .child(manifest.alias.clone()),
                             )
-                            .children(release.ready().map(|r| {
+                            .children(version.map(|version| {
                                 div()
                                     .flex_none()
                                     .rounded(radius::MD)
@@ -592,7 +618,7 @@ impl AddonDetailView {
                                     .text_xs_tw()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(primary)
-                                    .child(r.tag_name.clone())
+                                    .child(version)
                             })),
                     )
                     .child(
@@ -782,42 +808,8 @@ impl AddonDetailView {
         let model = self.rating.clone();
 
         let processing = self.is_processing(cx);
-        let loading_release = release.is_pending();
-        let has_release = release.ready().is_some();
         let progress =
             self.operation(cx).and_then(|op| op.progress.as_ref()).and_then(|p| progress_label(&self.manifest.name, p));
-
-        let label: AnyElement = if installed {
-            div()
-                .flex()
-                .items_center()
-                .child(div().mr(px(8.0)).child(Icon::new(icons::TRASH_2).size(px(15.0))))
-                .child("Uninstall")
-                .into_any_element()
-        } else if loading_release {
-            div()
-                .flex()
-                .items_center()
-                .child(div().mr(px(8.0)).child(cam_ui::components::spinner()))
-                .child("Checking...")
-                .into_any_element()
-        } else if !has_release {
-            "Not Available".into_any_element()
-        } else if processing {
-            div()
-                .flex()
-                .items_center()
-                .child(div().mr(px(8.0)).child(cam_ui::components::spinner()))
-                .child("Installing...")
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .child(div().mr(px(8.0)).child(Icon::new(icons::DOWNLOAD).size(px(15.0))))
-                .child("Install")
-                .into_any_element()
-        };
 
         let ask_manifest = Arc::clone(&self.manifest);
 
@@ -858,8 +850,8 @@ impl AddonDetailView {
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
-                    .h(px(36.0))
-                    .min_w(px(144.0))
+                    .h(px(32.0))
+                    .min_w(px(ACTION_MIN_WIDTH))
                     .px(px(12.0))
                     .overflow_hidden()
                     .rounded(radius::MD)
@@ -881,20 +873,53 @@ impl AddonDetailView {
                     )
                     .child(div().relative().whitespace_nowrap().child(SharedString::from(label)))
                     .into_any_element(),
-                None => Button::new("detail-install")
-                    .variant(if installed { ButtonVariant::Destructive } else { ButtonVariant::Default })
-                    .has_icon(true)
-                    .min_w(px(116.0))
-                    .disabled((!installed && (!has_release || loading_release)) || processing)
-                    .on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if installed { this.uninstall(cx) } else { this.install(cx) }
-                        },
-                    ))
-                    .child(label)
-                    .into_any_element(),
+                None if installed => self.render_installed_control(cx, processing),
+                None => self.render_install_control(cx, release, processing),
             })
             .into_any_element()
+    }
+
+    /// Not installed: Install, or why it can't be yet. A release the server doesn't have reads differently from one
+    /// that failed to load, which offers a retry.
+    fn render_install_control(
+        &self,
+        cx: &mut Context<Self>,
+        release: &Load<LatestRelease>,
+        processing: bool,
+    ) -> AnyElement {
+        let button = Button::new("detail-install").size(ButtonSize::Sm).min_w(px(ACTION_MIN_WIDTH));
+        let button = match release {
+            Load::Ready(_) if processing => button.loading(true).label("Installing…"),
+            Load::Ready(_) => {
+                button.icon(icons::DOWNLOAD).label("Install").on_click(cx.listener(|this, _, _, cx| this.install(cx)))
+            }
+            Load::Idle | Load::Pending => button.loading(true).label("Checking…"),
+            Load::Failed(e) if e.is_not_found() => button.disabled(true).label("No release yet"),
+            Load::Failed(_) => button.variant(ButtonVariant::Outline).icon(icons::REFRESH_CW).label("Retry").on_click(
+                cx.listener(|this, _, _, cx| {
+                    let name = this.manifest.name.clone();
+                    state::queries::release(cx).update(cx, |q, cx| q.ensure(name, cx));
+                }),
+            ),
+        };
+        button.into_any_element()
+    }
+
+    /// Installed: "Update to …" when the last update check found a newer release, else an outline "Uninstall" that
+    /// asks first. One control at a time, so uninstalling an outdated addon goes through the Dashboard.
+    fn render_installed_control(&self, cx: &mut Context<Self>, processing: bool) -> AnyElement {
+        let button = match dashboard::available_update(&self.manifest.name, cx) {
+            Some((_, release)) => Button::new("detail-update")
+                .icon(icons::DOWNLOAD)
+                .label(format!("Update to {}", release.tag_name))
+                .on_click(cx.listener(|this, _, window, cx| dashboard::open_update(&this.manifest.name, window, cx))),
+            None => Button::new("detail-uninstall")
+                .variant(ButtonVariant::Outline)
+                .icon(icons::TRASH_2)
+                .label("Uninstall")
+                .on_click(cx.listener(|this, _, window, cx| this.confirm_uninstall(window, cx))),
+        };
+        button.size(ButtonSize::Sm).min_w(px(ACTION_MIN_WIDTH)).loading(processing).into_any_element()
     }
 
     /// Every release known to ship scripts gets a notice on the Overview tab, toned by its review. A release with

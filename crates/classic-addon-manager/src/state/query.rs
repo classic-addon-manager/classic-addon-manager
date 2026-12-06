@@ -82,6 +82,11 @@ impl QueryError {
     pub fn message(&self) -> String {
         error_message(&self.0)
     }
+
+    /// Whether the server answered that what was asked for doesn't exist (HTTP 404).
+    pub fn is_not_found(&self) -> bool {
+        self.0.chain().any(|c| matches!(c.downcast_ref(), Some(cam_core::api::ApiError::NotFound)))
+    }
 }
 
 impl From<anyhow::Error> for QueryError {
@@ -484,5 +489,13 @@ mod tests {
         assert!(is_query_failure(&from_query));
         assert!(is_query_failure(&from_query.context("install x")));
         assert!(!is_query_failure(&anyhow!("disk full").context("install x")));
+    }
+
+    #[test]
+    fn not_found_is_told_apart_from_other_failures() {
+        let not_found = |e: anyhow::Error| QueryError::from(e).is_not_found();
+        assert!(not_found(anyhow::Error::new(cam_core::api::ApiError::NotFound)));
+        assert!(not_found(anyhow::Error::new(cam_core::api::ApiError::NotFound).context("load release of x")));
+        assert!(!not_found(anyhow!("connection refused").context("load release of x")));
     }
 }
