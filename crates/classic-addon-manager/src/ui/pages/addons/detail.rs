@@ -23,7 +23,7 @@ use cam_ui::{
         Button, ButtonSize, ButtonVariant, Readme, ScrollbarAxis, Skeleton, floating::window_area, scrollbar_overlay,
     },
     icons,
-    theme::{Tokens, TokensExt, Tw, TwText, alpha, hue_from_string, oklcha, radius, shadow_lg_tinted, shadow_md, tw},
+    theme::{Tokens, TokensExt, Tw, TwText, alpha, radius, shadow_lg_tinted, shadow_md, tw},
     toast::{self, Toast},
 };
 use gpui_kit::base::TestSupportExt as _;
@@ -36,7 +36,7 @@ use gpui_kit::{
     ease_out_quint, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, relative,
 };
 
-use super::stats::{SafetyTone, compact_number, like_ring_icon, ring_color, safety_notice};
+use super::stats::{SafetyTone, compact_number, like_ring_icon, ring_color, safety_notice, tag_badge};
 use crate::{
     state::{
         self, Load, Operation,
@@ -527,8 +527,8 @@ impl AddonDetailView {
         let muted = t.muted_foreground;
         let primary = t.primary;
 
-        // Identity stays clean (icon, title + version, author), telemetry gets its own full-width strip below so it
-        // never cramps or wraps awkwardly on the default window width.
+        // Identity stays clean (icon, title + version, author + Ko-fi link), telemetry and tags get their own
+        // full-width strip below so they never cramp or wrap awkwardly on the default window width.
         let identity = div()
             .flex()
             .items_center()
@@ -610,11 +610,26 @@ impl AddonDetailView {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(fg)
                                     .child(manifest.author.clone()),
-                            ),
+                            )
+                            .when_some(self.urls.kofi.clone(), |d, url| {
+                                d.child(div().mx(px(4.0)).text_color(alpha(muted, 0.6)).child("·")).child(
+                                    div()
+                                        .id("detail-kofi")
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.text_color(fg))
+                                        .on_click(move |_, _, cx| cx.open_url(&url))
+                                        .child(Icon::new(icons::HEART).size(px(13.0)).text_color(primary))
+                                        .child("Buy a coffee"),
+                                )
+                            }),
                     ),
             );
 
-        // Full-width telemetry strip: downloads, liked %, updated date
+        // Full-width telemetry strip: downloads, liked %, updated date, then the tags after a divider
         let downloads_label = if manifest.downloads == 1 {
             SharedString::new_static("1 download")
         } else {
@@ -623,42 +638,50 @@ impl AddonDetailView {
         let updated_text: Option<SharedString> =
             release.ready().and_then(|r| r.published_at).map(|dt| format_to_local_date(&dt, true).into());
 
-        let stat_strip = div()
-            .mt(px(16.0))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(20.0))
-            .gap_y(px(8.0))
-            .text_xs_tw()
-            .child(stat_chip(icons::DOWNLOAD, muted, downloads_label, fg))
-            .when_some(manifest.like_percent, |d, pct| {
-                let pct_i64 = i64::from(pct);
-                let color = ring_color(pct_i64);
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .whitespace_nowrap()
-                        .text_color(color)
-                        .child(like_ring_icon(pct_i64, t))
-                        .child(format!("{pct}% liked")),
-                )
-            })
-            .when_some(updated_text, |d, date| {
-                d.child(stat_chip(icons::CALENDAR_DAYS, muted, format!("Updated {date}"), muted))
-            })
-            .when(release.is_pending(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(Icon::new(icons::CALENDAR_DAYS).size(px(13.0)).text_color(muted))
-                        .child(Skeleton::new().h(px(12.0)).w(px(84.0))),
-                )
-            });
+        let stat_strip =
+            div()
+                .mt(px(16.0))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(20.0))
+                .gap_y(px(8.0))
+                .text_xs_tw()
+                .child(stat_chip(icons::DOWNLOAD, muted, downloads_label, fg))
+                .when_some(manifest.like_percent, |d, pct| {
+                    let pct_i64 = i64::from(pct);
+                    let color = ring_color(pct_i64);
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .whitespace_nowrap()
+                            .text_color(color)
+                            .child(like_ring_icon(pct_i64, t))
+                            .child(format!("{pct}% liked")),
+                    )
+                })
+                .when_some(updated_text, |d, date| {
+                    d.child(stat_chip(icons::CALENDAR_DAYS, muted, format!("Updated {date}"), muted))
+                })
+                .when(release.is_pending(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(Icon::new(icons::CALENDAR_DAYS).size(px(13.0)).text_color(muted))
+                            .child(Skeleton::new().h(px(12.0)).w(px(84.0))),
+                    )
+                })
+                .when(!manifest.tags.is_empty(), |d| {
+                    d.child(div().w(px(1.0)).h(px(14.0)).bg(t.border)).child(
+                        div().flex().flex_wrap().items_center().gap(px(6.0)).children(
+                            manifest.tags.iter().map(|tag| tag_badge(tag).px(px(8.0)).py(px(1.0)).text_xs_tw()),
+                        ),
+                    )
+                });
 
         // Action cluster: Rating + Ask Daru + Install/Uninstall/Progress
         let actions = self.render_action_cluster(cx, t, release, installed, authenticated);
@@ -1020,42 +1043,6 @@ impl AddonDetailView {
         readme: &Load<Option<SharedString>>,
     ) -> AnyElement {
         let authenticated = state::user(cx).read(cx).is_authenticated();
-        let has_tags = !self.manifest.tags.is_empty();
-        let has_kofi = self.urls.kofi.is_some();
-
-        let meta_strip = (has_tags || has_kofi).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(div().flex().flex_wrap().items_center().gap(px(6.0)).children(self.manifest.tags.iter().map(
-                    |tag| {
-                        let hue = hue_from_string(tag) as f32;
-                        div()
-                            .rounded(radius::MD)
-                            .border_1()
-                            .border_color(oklcha(0.72, 0.14, hue, 0.35))
-                            .bg(oklcha(0.72, 0.14, hue, 0.12))
-                            .px(px(8.0))
-                            .py(px(2.0))
-                            .text_px_tw(11.0)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(oklcha(0.82, 0.1, hue, 1.0))
-                            .child(tag.clone())
-                    },
-                )))
-                .children(self.urls.kofi.clone().map(|url| {
-                    Button::new("detail-kofi")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .has_icon(true)
-                        .on_click(move |_, _, cx| cx.open_url(&url))
-                        .child(Icon::new(icons::HEART).size(px(14.0)).text_color(t.primary))
-                        .child(format!("Buy {} a coffee", self.manifest.author))
-                }))
-        });
 
         let body: AnyElement = if readme.is_pending() {
             div()
@@ -1081,14 +1068,7 @@ impl AddonDetailView {
 
         let safety_notice = self.render_safety_notice_card(cx, t, authenticated);
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(20.0))
-            .children(safety_notice)
-            .children(meta_strip)
-            .child(body)
-            .into_any_element()
+        div().flex().flex_col().gap(px(20.0)).children(safety_notice).child(body).into_any_element()
     }
 
     fn render_changelog_tab(&self, t: &Tokens, release: &Load<LatestRelease>) -> AnyElement {

@@ -188,7 +188,23 @@ pub fn like_ring(percentage: Option<i64>, fixed_width: bool, t: &Tokens) -> impl
 // tag badges
 // ---------------------------------------------------------------------------------------------------------
 
-/// Up to `max_tags` tags as outlined badges tinted by a hue derived from the tag name, plus a `+N` count for the rest.
+/// One outlined badge tinted by a hue derived from the tag name. Size (padding, text) is left to the caller.
+pub fn tag_badge(tag: &str) -> Div {
+    let hue = hue_from_string(tag) as f32;
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(cam_ui::theme::radius::MD)
+        .border_1()
+        .border_color(oklcha(0.72, 0.14, hue, 0.35))
+        .bg(oklcha(0.72, 0.14, hue, 0.12))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(oklcha(0.82, 0.1, hue, 1.0))
+        .child(tag.to_owned())
+}
+
+/// Up to `max_tags` tags as [`tag_badge`]s, plus a `+N` count for the rest.
 pub fn tag_dots(tags: &[String], max_tags: usize, t: &Tokens) -> Option<impl IntoElement> {
     if tags.is_empty() {
         return None;
@@ -205,24 +221,7 @@ pub fn tag_dots(tags: &[String], max_tags: usize, t: &Tokens) -> Option<impl Int
             .whitespace_nowrap()
             .text_xs_tw()
             .text_color(muted)
-            .children(visible.iter().map(|tag| {
-                let hue = hue_from_string(tag) as f32;
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .rounded(cam_ui::theme::radius::MD)
-                    .border_1()
-                    .border_color(oklcha(0.72, 0.14, hue, 0.35))
-                    .bg(oklcha(0.72, 0.14, hue, 0.12))
-                    .px(px(6.0))
-                    .py(px(0.0))
-                    .text_size(px(11.0))
-                    .line_height(px(16.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(oklcha(0.82, 0.1, hue, 1.0))
-                    .child(tag.clone())
-            }))
+            .children(visible.iter().map(|tag| tag_badge(tag).px(px(6.0)).text_size(px(11.0)).line_height(px(16.0))))
             .when(hidden > 0, |d| d.child(div().text_color(alpha(muted, 0.6)).child(format!("+{hidden}")))),
     )
 }
