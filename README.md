@@ -159,21 +159,11 @@ The binary is written to `target/release/classic-addon-manager` (`.exe` on Windo
 
 To build a Linux AppImage, run `just appimage` on Linux. It builds inside an Ubuntu 22.04 container (Podman, or Docker if Podman is missing, override with `CONTAINER_ENGINE`) so the binary runs on glibc 2.35 and newer, and writes `dist/classic-addon-manager-<architecture>.AppImage`. The container build uses its own `target/appimage/` directory.
 
-### Version Management
+### Releases and Versions
 
-Use the `version` recipe instead of editing version numbers by hand. It updates `[workspace.package] version` in the root `Cargo.toml`, which every crate inherits, and refreshes `Cargo.lock`.
+The release tag is the app's version. Publishing a GitHub release tagged `vX.Y.Z`, or `vX.Y.Z-rc.N` with "Set as a pre-release" ticked, runs the release workflow (`.github/workflows/release.yml`): it builds the Windows `.exe` and the Linux AppImage with the tag compiled in and uploads both to the release.
 
-```
-# Set an explicit version
-just version 4.1.0
-
-# Bump to the next version (defaults to patch)
-just version major
-just version minor
-just version patch
-```
-
-An explicit version accepts `X.Y.Z` or `vX.Y.Z`. Run the recipe from the project root.
+Every other build reports the version `dev`, which never offers an app update. To build a versioned binary by hand, set `CAM_VERSION` (the tag without its `v`), e.g. `CAM_VERSION=4.1.0 just build-prod`, `just appimage` passes it into its container.
 
 ### Asset Generators
 
@@ -193,7 +183,7 @@ A Cargo workspace with one crate per layer. A crate only depends on the ones abo
 
 | Directory | Description                                                           |
 |-----------|-----------------------------------------------------------------------|
-| `tools/`  | Version tool, asset generators, AppImage packaging, harness container |
+| `tools/`  | Asset generators, AppImage packaging, harness container               |
 | `docs/`   | README screenshots                                                    |
 
 ### Tech Stack

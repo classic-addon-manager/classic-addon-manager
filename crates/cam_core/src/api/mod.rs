@@ -222,9 +222,11 @@ pub fn latest_releases(names: &[String]) -> Result<HashMap<String, Release>, Api
     Ok(data.into_iter().map(|(name, r)| (name, r.into_release())).collect())
 }
 
-/// The newest app release for this OS.
-pub fn latest_application_release() -> Result<ApplicationRelease, ApiError> {
-    let release: ApplicationRelease = request(Method::Get, "/latest_application_release", Body::None)?;
+/// The newest app release for this OS. With `beta`, the server answers with the newer of the latest stable and the
+/// latest beta (pre-release) version.
+pub fn latest_application_release(beta: bool) -> Result<ApplicationRelease, ApiError> {
+    let path = if beta { "/latest_application_release?channel=beta" } else { "/latest_application_release" };
+    let release: ApplicationRelease = request(Method::Get, path, Body::None)?;
     if release.version.is_empty() || release.url.is_empty() {
         return Err(missing_fields("application release"));
     }

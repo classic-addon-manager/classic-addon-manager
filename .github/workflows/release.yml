@@ -11,11 +11,55 @@ env:
   CARGO_TERM_COLOR: always
   TAG: ${{ github.event.release.tag_name }}
 
-# The asset name is fixed: the update server links to `classic-addon-manager-x86_64.AppImage` in the release. GitHub
-# records each asset's SHA-256 digest on upload. Windows builds are uploaded manually.
+# The release tag is the app's version: both builds compile it in as `CAM_VERSION` (the tag without its `v`), so a
+# build never disagrees with its tag. Builds made anywhere else report `dev`.
+#
+# The update server links to the release's single `.exe` and single `.AppImage` asset, by file extension. GitHub
+# records each asset's SHA-256 digest on upload, which the server hands to the app to verify the download.
 jobs:
-  linux-appimage:
+  version:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      # A failure here stops both builds before anything is uploaded. The update server ignores a release without
+      # assets, so users keep being offered the previous one. Delete the release and publish it again to retry.
+      - name: Check the tag
+        id: tag
+        env:
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          semver="^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-$id(\.$id)*)?$"
+          if ! [[ "$TAG" =~ $semver ]]; then
+            echo "::error::Release tag '$TAG' is not vX.Y.Z or vX.Y.Z-PRE, e.g. v4.1.0 or v4.1.0-rc.1."
+            exit 1
+          fi
+          version="${TAG#v}"
+          # The server counts launches per version only up to 32 characters.
+          if (( ${#version} > 32 )); then
+            echo "::error::Version '$version' is longer than 32 characters."
+            exit 1
+          fi
+          # A pre-release version must be a GitHub pre-release, so only beta-channel users are offered it, and a
+          # stable version must not be one, or stable users would never be offered it.
+          is_pre=false
+          [[ "$version" == *-* ]] && is_pre=true
+          if [[ "$is_pre" == true && "$PRERELEASE" != true ]]; then
+            echo "::error::'$TAG' is a pre-release version: publish it again with 'Set as a pre-release' ticked."
+            exit 1
+          fi
+          if [[ "$is_pre" == false && "$PRERELEASE" == true ]]; then
+            echo "::error::'$TAG' is a stable version: publish it again without 'Set as a pre-release'."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux-appimage:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      CAM_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -33,5 +77,46 @@ jobs:
 
       - name: Upload AppImage to release
         run: gh release upload "$TAG" dist/classic-addon-manager-x86_64.AppImage --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  windows-exe:
+    needs: version
+    runs-on: windows-2025
+    env:
+      CAM_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      # The toolchain of a local Windows build (README): the GNU target and MSYS2's UCRT64 GCC, whose binutils
+      # provide the windres that build.rs uses to embed the icon.
+      - name: Install MSYS2 UCRT64 GCC
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Put the UCRT64 toolchain on PATH
+        run: Add-Content $env:GITHUB_PATH "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
+
+      - name: Install Rust (GNU toolchain)
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Upload exe to release
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/classic-addon-manager.exe dist/classic-addon-manager.exe
+          gh release upload "$TAG" dist/classic-addon-manager.exe --clobber
         env:
           GH_TOKEN: ${{ github.token }}

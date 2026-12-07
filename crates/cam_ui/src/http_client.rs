@@ -7,7 +7,7 @@
 //! With a [`DiskCache`] ([`install_with_cache`]), GETs of the URLs it holds are answered from disk when stored, and a
 //! fetched response is stored after it was handed over when it is complete, uncompressed, not redirected and
 //! declared `immutable` by the server.
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -20,7 +20,14 @@ use ureq::http::header::{CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTEN
 
 use crate::http_cache::{DiskCache, MAX_BODY};
 
-const USER_AGENT: &str = concat!("ClassicAddonManager/", env!("CARGO_PKG_VERSION"));
+/// The app version, as `cam_core::VERSION` takes it: the release workflow compiles in `CAM_VERSION`, other builds are
+/// `dev`.
+const VERSION: &str = match option_env!("CAM_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => "dev",
+};
+
+static USER_AGENT: LazyLock<&'static str> = LazyLock::new(|| format!("ClassicAddonManager/{VERSION}").leak());
 
 pub struct UreqHttpClient {
     agent: ureq::Agent,
@@ -33,10 +40,10 @@ impl UreqHttpClient {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
-            .user_agent(USER_AGENT)
+            .user_agent(*USER_AGENT)
             .build()
             .into();
-        Self { agent, user_agent: HeaderValue::from_static(USER_AGENT), cache }
+        Self { agent, user_agent: HeaderValue::from_static(*USER_AGENT), cache }
     }
 
     /// Status and body of `uri`, and whether the response may be stored (only checked when `storable` is asked for).

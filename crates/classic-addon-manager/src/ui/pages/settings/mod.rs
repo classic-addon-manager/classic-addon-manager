@@ -1,4 +1,5 @@
-//! Settings page: documents directory override, accent colour picker and shortcuts to the cache and data folders.
+//! Settings page: documents directory override, beta updates, accent colour picker and shortcuts to the cache and data
+//! folders.
 use std::{path::PathBuf, time::Duration};
 
 use cam_core::{file, paths::Paths};
@@ -8,6 +9,7 @@ use cam_ui::{
     icons,
     theme::{TokensExt, Tw, TwText, alpha, radius, tw},
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
     Animation, AnimationExt as _, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -17,6 +19,7 @@ use gpui_kit::{
 
 use crate::state::{self, SettingsState, tasks::error_message};
 use crate::ui::accent::ACCENT_PRESETS;
+use crate::ui::shell::app_update_dialog;
 
 const DIALOG_TITLE: &str = "Select ArcheAge Classic Documents directory";
 const ERROR_TITLE: &str = "Error during directory selection.";
@@ -122,8 +125,14 @@ impl Render for SettingsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let s = self.settings.read(cx);
-        let (auto, aac_path, initialized, is_loading, load_error) =
-            (s.auto_path_detection, s.aac_path.clone(), s.is_initialized, s.is_loading, s.load_error.clone());
+        let (auto, aac_path, beta, initialized, is_loading, load_error) = (
+            s.auto_path_detection,
+            s.aac_path.clone(),
+            s.beta_updates,
+            s.is_initialized,
+            s.is_loading,
+            s.load_error.clone(),
+        );
 
         let load_error_box = load_error.clone().map(|err| {
             error_box(&t, "Failed to load settings", err.clone())
@@ -178,6 +187,45 @@ impl Render for SettingsPage {
                     cx.notify();
                 },
             )));
+
+        let beta_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(24.0))
+            .px_4()
+            .py(px(14.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm_tw()
+                            .line_height(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Receive beta updates"),
+                    )
+                    .child(div().text_xs_tw().text_color(t.muted_foreground).child(
+                        "Also offer pre-release versions, which can be less stable. Turning this off keeps your \
+                         version until a newer stable release is out.",
+                    )),
+            )
+            .child(
+                div()
+                    .id("beta-updates-switch")
+                    .flex_none()
+                    .child(Switch::new("beta-updates").checked(beta).disabled(!initialized).on_change(cx.listener(
+                        |this, checked: &bool, _, cx| {
+                            let enabled = *checked;
+                            this.settings.update(cx, |s, cx| s.set_beta_updates(enabled, cx));
+                            app_update_dialog::recheck(enabled, cx);
+                        },
+                    )))
+                    .test_support(),
+            );
 
         let border60 = alpha(t.border, 0.6);
         let bottom: gpui_kit::AnyElement = if !initialized {
@@ -440,6 +488,11 @@ impl Render for SettingsPage {
                                         .py(px(14.0))
                                         .children(swatches),
                                 ),
+                        )
+                        .child(
+                            Section::new("Updates")
+                                .description("Which Classic Addon Manager releases to offer")
+                                .child(beta_row),
                         )
                         .child(
                             Section::new("Locations")

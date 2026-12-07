@@ -14,7 +14,7 @@ pub mod world;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-use classic_addon_manager::{Assets, init, open_window, window_options, window_size};
+use classic_addon_manager::{Assets, init, open_window, set_app_version, window_options, window_size};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Bounds, point, px};
 
@@ -69,6 +69,7 @@ impl Session {
         let window = driver.update(|cx| {
             cam_ui::http_client::install_test_client(cx, http);
             init(cx, backend);
+            set_app_version(cx, world::APP_VERSION);
             let mut options = window_options(Bounds { origin: point(px(0.0), px(0.0)), size: window_size() });
             options.show = false;
             options.focus = false;

@@ -36,8 +36,15 @@ use anyhow::Result;
 use config::Config;
 use paths::Paths;
 
-/// Application version: single source of truth is `[workspace.package] version` in Cargo.toml (`just version`).
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Application version: the release tag without its `v`, which the release workflow compiles in as `CAM_VERSION`.
+/// Builds without it (local and CI test builds) are [`DEV_VERSION`]: not semver, so they never offer an app update.
+pub const VERSION: &str = match option_env!("CAM_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => DEV_VERSION,
+};
+
+/// [`VERSION`] of a build the release workflow did not make.
+pub const DEV_VERSION: &str = "dev";
 
 /// The non-UI state of one process: its folders, the settings, and the lock on the addon folder's lists. The app
 /// makes one at startup and shares it, tests make one each.

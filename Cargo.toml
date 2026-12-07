@@ -1,11 +1,10 @@
 [workspace]
 members = ["crates/*"]
-# Built on its own by `just version`, see tools/setversion/Cargo.toml.
-exclude = ["tools/setversion"]
 resolver = "3"
 
 [workspace.package]
-version = "4.0.2"
+# The release workflow compiles the release tag in as `CAM_VERSION` (see `cam_core::VERSION`).
+version = "0.0.0"
 edition = "2024"
 publish = false
 

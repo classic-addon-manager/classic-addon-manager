@@ -15,6 +15,10 @@ use serde_json::json;
 
 use super::transport::{Reply, Routes};
 
+/// The version the app runs as under the harness. Test builds are `dev`, which no release is newer than, so the
+/// harness gives the app a release version for the update check to compare with.
+pub const APP_VERSION: &str = "4.0.2";
+
 /// The time the harness freezes the app's clock at. Fixture dates are this minus a number of days, so "3d ago" and
 /// "NEW" stay the same on every run.
 pub fn frozen_now() -> DateTime<Utc> {
@@ -256,6 +260,10 @@ pub struct World {
     pub ui: Ui,
     /// A newer app version the update check reports.
     pub app_update: Option<String>,
+    /// What the update check reports on the beta channel. Without it, the beta channel answers like the stable one.
+    pub beta_update: Option<String>,
+    /// The "Receive beta updates" setting.
+    pub beta_updates: bool,
     /// `ArcheAge.log` in the game folder, which the Troubleshooting page reads.
     pub game_log: Option<String>,
     /// `(method, target, reply)` served after the generated answers, so they replace them. The target is a path
@@ -331,6 +339,18 @@ impl World {
         self
     }
 
+    /// The version the beta channel reports, `?channel=beta` of the update check.
+    pub fn beta_update(mut self, version: &str) -> Self {
+        self.beta_update = Some(version.to_owned());
+        self
+    }
+
+    /// Turns on the "Receive beta updates" setting.
+    pub fn beta_updates(mut self) -> Self {
+        self.beta_updates = true;
+        self
+    }
+
     pub fn game_log(mut self, log: &str) -> Self {
         self.game_log = Some(log.to_owned());
         self
@@ -368,12 +388,13 @@ impl World {
         }
 
         let backend = Backend::new(paths);
-        let ui = self.ui;
+        let (ui, beta_updates) = (self.ui, self.beta_updates);
         backend
             .config
             .update(|general, settings| {
                 general.auto_detect_path = false;
                 general.aac_path = aac.to_string_lossy().into_owned();
+                general.beta_updates = beta_updates;
                 *settings = ui;
             })
             .unwrap();
@@ -434,12 +455,17 @@ impl World {
         }
         routes.insert("POST", "/latest_releases", Reply::envelope(&latest));
 
-        let app_release = ApplicationRelease {
-            version: self.app_update.clone().unwrap_or_else(|| cam_core::VERSION.to_owned()),
+        let app_release = |version: String| ApplicationRelease {
+            version,
             url: "https://example.invalid/classic-addon-manager.exe".to_owned(),
             checksum: "0".repeat(64),
         };
-        routes.insert("GET", "/latest_application_release", Reply::envelope(&app_release));
+        let stable = self.app_update.clone().unwrap_or_else(|| APP_VERSION.to_owned());
+        routes.insert("GET", "/latest_application_release", Reply::envelope(&app_release(stable)));
+        if let Some(beta) = &self.beta_update {
+            let reply = Reply::envelope(&app_release(beta.clone()));
+            routes.insert("GET", "/latest_application_release?channel=beta", reply);
+        }
 
         if let Some(user) = &self.user {
             let me = json!({ "username": user.username, "avatar": AVATAR, "discord_id": user.discord_id });

@@ -555,11 +555,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn client_header_has_version() {
-        assert_eq!(client_header(), concat!("Classic Addon Manager ", env!("CARGO_PKG_VERSION")));
-    }
-
-    #[test]
     fn error_statuses_map_to_variants() {
         assert_eq!(classify(401, r#"{"status":false,"message":"invalid token"}"#), ApiError::Unauthorized);
         assert_eq!(classify(404, r#"{"status":false,"message":"addon not found"}"#), ApiError::NotFound);

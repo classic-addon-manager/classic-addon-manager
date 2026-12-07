@@ -46,6 +46,12 @@ pub fn init(cx: &mut App, backend: Arc<Backend>) {
     state::bootstrap(cx);
 }
 
+/// Makes the app run as `version` instead of [`cam_core::VERSION`]. For the dev harness, whose builds are `dev` and
+/// would never see an app update. Call after [`init`], before [`open_window`] starts the update check.
+pub fn set_app_version(cx: &mut App, version: &str) {
+    state::app_info(cx).update(cx, |info, _| info.version = version.to_owned());
+}
+
 /// The app window's options at `bounds`: client-side decorations on a transparent background.
 pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {

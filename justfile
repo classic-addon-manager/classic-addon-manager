@@ -17,7 +17,8 @@ default:
 build:
     cargo build
 
-# Build the application for production (optimised, Cargo.lock enforced)
+# Build the application for production (optimised, Cargo.lock enforced). Reports version `dev` unless `CAM_VERSION`
+# is set, e.g. `CAM_VERSION=4.1.0 just build-prod`
 build-prod:
     cargo build --release --locked
 
@@ -60,11 +61,6 @@ ci: fmt-check lint test
 # Remove build artifacts
 clean:
     cargo clean
-
-# Bump the version (`just version major|minor|patch`, default patch) or set it explicitly (`just version 3.3.0`)
-version target="patch":
-    cargo run --quiet --manifest-path tools/setversion/Cargo.toml --target-dir target/setversion -- {{ target }}
-    cargo update --workspace --offline --quiet
 
 # --- Containers ---------------------------------------------------------------------------------------------------
 
@@ -114,7 +110,7 @@ linux +RECIPE:
 
 builder_image := "classic-addon-manager-appimage-builder"
 
-# Build the AppImage into dist/ (optimised, Cargo.lock enforced)
+# Build the AppImage into dist/ (optimised, Cargo.lock enforced). Passes `CAM_VERSION` on, like `build-prod`
 [linux]
 appimage:
     {{ container }} build -t {{ builder_image }} -f tools/appimage/Containerfile tools/appimage
@@ -122,4 +118,5 @@ appimage:
         -v "{{ justfile_directory() }}:/src:Z" \
         -v classic-addon-manager-cargo-registry:/usr/local/cargo/registry \
         -v classic-addon-manager-cargo-git:/usr/local/cargo/git \
+        -e CAM_VERSION \
         {{ builder_image }} bash tools/appimage/build.sh dist

@@ -20,10 +20,12 @@ use super::widgets::{TintedButton, icon_tile};
 use crate::state::{self, run_blocking};
 
 /// Startup check: toasts a failed previous self update, learns whether this installation can update itself and looks
-/// for a newer release. Resolves to true when it found one, which `AppInfoState` then holds.
+/// for a newer release on the channel the settings choose. Resolves to true when it found one, which `AppInfoState`
+/// then holds.
 pub fn check(cx: &mut App) -> Task<bool> {
     let backend = state::backend(cx);
-    cx.spawn(async move |cx| match run_blocking(cx, move || updater::consume_update_failure(&backend.paths)).await {
+    let reports = backend.clone();
+    cx.spawn(async move |cx| match run_blocking(cx, move || updater::consume_update_failure(&reports.paths)).await {
         Ok(report) if !report.is_empty() => {
             cx.update(|cx| toast::show(cx, toast::Toast::new("Update failed", report).icon(icons::TRIANGLE_ALERT)));
         }
@@ -31,26 +33,39 @@ pub fn check(cx: &mut App) -> Task<bool> {
         Err(e) => log::error!("Reading the last update failure report failed: {e:#}"),
     })
     .detach();
-    let current = state::app_info(cx).read(cx).version.clone();
+    let supported = run_blocking(cx, updater::self_update_supported);
+    let found = look_for_update(move || backend.config.general().beta_updates, cx);
     cx.spawn(async move |cx| {
-        let supported = run_blocking(cx, updater::self_update_supported);
-        let latest = run_blocking(cx, api::latest_application_release);
-        let (supported, latest) = (supported.await, latest.await);
-        cx.update(|cx| {
-            let info = state::app_info(cx);
-            info.update(cx, |s, cx| s.set_self_update_supported(supported, cx));
-            match latest {
-                Ok(release) if semver_gt(&release.version, &current) => {
-                    info.update(cx, |s, cx| s.set_update_available(release, cx));
-                    true
-                }
-                Ok(_) => false,
-                Err(e) => {
-                    log::error!("Checking for an app update failed: {e:#}");
-                    false
-                }
+        let supported = supported.await;
+        cx.update(|cx| state::app_info(cx).update(cx, |s, cx| s.set_self_update_supported(supported, cx)));
+        found.await
+    })
+}
+
+/// Looks for a newer release again after the beta updates setting changed to `beta`. Shows or clears the sidebar's
+/// update banner without opening the dialog.
+pub(crate) fn recheck(beta: bool, cx: &mut App) {
+    look_for_update(move || beta, cx).detach();
+}
+
+/// Asks the server for the newest release, a beta one too when `beta` (called off the UI thread) says so, and stores
+/// it when it is newer than this build, or clears a release found before when it is not. A lookup started later
+/// wins. Resolves to true when this lookup found and stored a release.
+fn look_for_update(beta: impl FnOnce() -> bool + Send + 'static, cx: &mut App) -> Task<bool> {
+    let info = state::app_info(cx);
+    let (lookup, current) = info.update(cx, |s, _| (s.begin_update_lookup(), s.version.clone()));
+    let latest = run_blocking(cx, move || api::latest_application_release(beta()));
+    cx.spawn(async move |cx| {
+        let release = match latest.await {
+            Ok(release) => release,
+            Err(e) => {
+                log::error!("Checking for an app update failed: {e:#}");
+                return false;
             }
-        })
+        };
+        let found = semver_gt(&release.version, &current).then_some(release);
+        let is_update = found.is_some();
+        cx.update(|cx| info.update(cx, |s, cx| s.finish_update_lookup(lookup, found, cx))) && is_update
     })
 }
 

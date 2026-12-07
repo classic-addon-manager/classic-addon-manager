@@ -1,6 +1,6 @@
 //! Root view: title bar, 220 px sidebar, active page, adaptive Daru companion rail and the
 //! dialog backdrop. It also owns the sidebar's account area and the dialogs shown at startup (app update, Ko-fi).
-mod app_update_dialog;
+pub(crate) mod app_update_dialog;
 mod pane;
 mod sidebar;
 mod support_dialog;

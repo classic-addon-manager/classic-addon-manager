@@ -68,7 +68,9 @@ struct Table {
 }
 
 /// The fixture responses of the running scene, keyed `METHOD target`. The target is the path of an API or README
-/// request (`GET /addons`, `GET /raw/owner/repo/refs/heads/main/README.md`) and the full URL of an image request.
+/// request (`GET /addons`, `GET /raw/owner/repo/refs/heads/main/README.md`) and the full URL of an image request. A
+/// target with a query string (`GET /latest_application_release?channel=beta`) answers only that query and wins over
+/// the bare path.
 #[derive(Clone, Default)]
 pub struct Routes(Arc<Mutex<Table>>);
 
@@ -98,11 +100,17 @@ impl Routes {
     }
 
     fn answer(&self, method: &str, target: &str) -> Reply {
-        // The query string never selects a fixture.
         let path = target.split('?').next().unwrap_or(target);
-        let key = format!("{method} {path}");
         let mut table = self.table();
-        let reply = table.replies.get(&key).cloned();
+        let exact = format!("{method} {target}");
+        let (key, reply) = match table.replies.get(&exact).cloned() {
+            Some(reply) => (exact, Some(reply)),
+            None => {
+                let key = format!("{method} {path}");
+                let reply = table.replies.get(&key).cloned();
+                (key, reply)
+            }
+        };
         table.log.push((key.clone(), reply.is_some()));
         reply.unwrap_or_else(|| Reply::not_found(&key))
     }

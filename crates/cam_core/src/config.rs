@@ -36,11 +36,14 @@ pub struct General {
     pub aac_path: String,
     #[serde(rename = "autodetectpath", deserialize_with = "lenient_bool")]
     pub auto_detect_path: bool,
+    /// Offer beta (pre-release) app updates as well as stable ones. Defaults to off.
+    #[serde(rename = "betaupdates", deserialize_with = "lenient_bool")]
+    pub beta_updates: bool,
 }
 
 impl Default for General {
     fn default() -> Self {
-        Self { aac_path: String::new(), auto_detect_path: true }
+        Self { aac_path: String::new(), auto_detect_path: true, beta_updates: false }
     }
 }
 

@@ -290,7 +290,8 @@ fn sidebar(props: &SidebarProps, cx: &App) -> impl IntoElement {
                     .hover(move |s| s.bg(alpha(emerald, 0.2)))
                     .on_click(move |_, window, cx| on_open(window, cx))
                     .child(svg().path(icons::CIRCLE_ARROW_UP.path()).size(px(14.0)).flex_none().text_color(emerald_400))
-                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child("Update Available")),
+                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child("Update Available"))
+                    .test_support(),
             )
         })
         // account area (`shell::user_bar`)
@@ -314,19 +315,26 @@ fn sidebar(props: &SidebarProps, cx: &App) -> impl IntoElement {
                     .cursor_pointer()
                     .hover(move |s| s.bg(alpha(t.secondary, 0.4)).text_color(t.muted_foreground))
                     .on_click({
-                        let version = version.clone();
-                        move |_, _, cx| {
-                            cx.open_url(&format!(
+                        // A dev build has no release page of its own.
+                        let url = if version == cam_core::DEV_VERSION {
+                            "https://github.com/classic-addon-manager/classic-addon-manager/releases".to_owned()
+                        } else {
+                            format!(
                                 "https://github.com/classic-addon-manager/classic-addon-manager/releases/tag/v{version}"
-                            ))
-                        }
+                            )
+                        };
+                        move |_, _, cx| cx.open_url(&url)
                     })
                     .child(
                         div()
                             .font_mono_tw()
                             .text_color(alpha(t.muted_foreground, 0.8))
                             .group_hover("version-footer", move |s| s.text_color(alpha(t.foreground, 0.8)))
-                            .child(format!("v{version}")),
+                            .child(if version == cam_core::DEV_VERSION {
+                                version.clone()
+                            } else {
+                                format!("v{version}")
+                            }),
                     )
                     .child(div().w(px(1.0)).h(px(10.0)).flex_none().bg(alpha(t.border, 0.7)))
                     .child(div().child("made with ❤️ by Sami")),
