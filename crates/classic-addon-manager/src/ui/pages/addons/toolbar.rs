@@ -1,31 +1,45 @@
-//! Toolbar of the addons page, shown in the title bar: a centered, consolidated group with a search box (embedding the
-//! tag filter), a Display popover (layout + sort order), and an icon-only refresh button.
+//! Toolbar of the addons catalog page, shown in the title bar: a 28 px column-locked search + tag rail on the left and
+//! a joined `[ List | Grid | Sort | Refresh ]` rail on the right, matching `DetailTitleBar` and `DeveloperToolbar`.
 use std::time::Instant;
 
 use cam_core::config::{AddonSort, AddonSortKey, AddonViewMode};
 use cam_ui::{
     components::{
-        Align, Button, ButtonSize, ButtonVariant, Input, InputState, Popover, PopoverCtx, ScrollbarAxis, Side, Tooltip,
-        on_input_focus, on_input_settled, scrollbar_overlay, spinner, text_input_with_value,
+        Align, Input, InputState, Popover, PopoverCtx, ScrollbarAxis, Side, Tooltip, on_input_focus, on_input_settled,
+        scrollbar_overlay, spinner, text_input_with_value,
     },
     icons,
     theme::{Tokens, TokensExt, TwText, alpha, radius},
     toast::{self, Toast},
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    Context, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    Context, Entity, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
     prelude::FluentBuilder as _, px, transparent_black,
 };
 
 use super::catalog::{ALL_TAG, CatalogState};
 use crate::{
     state,
-    ui::{format::truncate_chars, shell::titlebar::NoDrag as _},
+    ui::{
+        format::truncate_chars,
+        shell::{self, titlebar::NoDrag as _},
+    },
 };
 
-/// Text of the sort menu row for `sort`.
+/// Shared `(bg, fg, hover_bg, hover_fg)` palette for a 28 px titlebar segment.
+#[inline]
+fn segment_colors(active: bool, t: &Tokens) -> (Hsla, Hsla, Hsla, Hsla) {
+    if active {
+        (alpha(t.primary, 0.14), t.primary, alpha(t.primary, 0.22), t.primary)
+    } else {
+        (alpha(t.muted, 0.35), t.muted_foreground, alpha(t.accent, 0.55), t.foreground)
+    }
+}
+
+/// Full text of a sort menu row inside the Sort popover.
 const fn sort_label(sort: AddonSort) -> &'static str {
     match sort {
         AddonSort::Default => "New first (default)",
@@ -38,7 +52,20 @@ const fn sort_label(sort: AddonSort) -> &'static str {
     }
 }
 
-/// Symbol of a sort key, shown alongside each sort option in the Display popover.
+/// Compact label shown directly on the titlebar Sort segment.
+const fn sort_short_label(sort: AddonSort) -> &'static str {
+    match sort {
+        AddonSort::Default => "Newest",
+        AddonSort::NameAsc => "A–Z",
+        AddonSort::NameDesc => "Z–A",
+        AddonSort::DownloadsDesc => "Popular",
+        AddonSort::DownloadsAsc => "Least dl",
+        AddonSort::RatingDesc => "Top rated",
+        AddonSort::RatingAsc => "Lowest rated",
+    }
+}
+
+/// Symbol of a sort key, shown on the Sort trigger and alongside each option in the Sort popover.
 const fn sort_icon(key: AddonSortKey) -> icons::Lucide {
     match key {
         AddonSortKey::Default => icons::CLOCK,
@@ -60,7 +87,7 @@ fn section_heading(label: &'static str, t: &Tokens) -> impl IntoElement {
         .child(label)
 }
 
-/// Single tag row inside the embedded tag filter popover.
+/// Single tag row inside the joined tag filter popover.
 fn tag_option(
     index: usize,
     tag: &str,
@@ -91,39 +118,43 @@ fn tag_option(
         .when(active, |d| d.font_weight(FontWeight::MEDIUM).bg(selected_bg))
         .hover(move |s| s.bg(hover_bg))
         .on_click(move |_, window, cx| {
-            catalog.update(cx, |c, cx| c.set_selected_tag(on_select_tag.to_string(), cx));
+            catalog.update(cx, |c, cx| c.set_selected_tag(on_select_tag.clone(), cx));
             ctx.close(window, cx);
         })
         .child(div().min_w_0().flex_1().truncate().child(label))
         .when(active, |d| d.child(Icon::new(icons::CHECK).size(px(12.0)).flex_none().text_color(t.primary)))
 }
 
-/// Tag filter trigger embedded as the trailing suffix of the search input.
-fn tag_selector(
+/// Joined tag filter segment attached to the trailing edge of the search input.
+fn tag_segment(
     catalog: Entity<CatalogState>,
-    selected_tag: &str,
+    selected_tag: &SharedString,
     scroll: ScrollHandle,
     ready: bool,
     t: &Tokens,
 ) -> impl IntoElement {
-    let is_filtered = selected_tag != ALL_TAG;
-    let trigger_label =
-        if is_filtered { SharedString::from(selected_tag.to_owned()) } else { SharedString::new_static("All tags") };
-    let fg = if is_filtered { t.primary } else { t.muted_foreground };
-    let hover_fg = if is_filtered { t.primary } else { t.foreground };
-    let hover_bg = alpha(t.accent, 0.6);
+    let is_filtered = selected_tag.as_ref() != ALL_TAG;
+    let trigger_label = if is_filtered { selected_tag.clone() } else { SharedString::new_static("All tags") };
+    let (bg, fg, hover_bg, hover_fg) = segment_colors(is_filtered, t);
 
     let trigger = div()
         .id("addons-tag-trigger")
         .flex()
+        .flex_none()
         .items_center()
-        .gap(px(4.0))
-        .h(px(22.0))
-        .px(px(6.0))
-        .rounded(radius::SM)
+        .gap(px(5.0))
+        .h(px(28.0))
+        .px(px(10.0))
+        .border_1()
+        .border_l_0()
+        .border_color(alpha(t.border, 0.85))
+        .rounded_tr(radius::MD)
+        .rounded_br(radius::MD)
+        .bg(bg)
         .text_xs_tw()
+        .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
-        .when(is_filtered, |d| d.font_weight(FontWeight::MEDIUM))
+        .when(!ready, |d| d.opacity(0.5))
         .when(ready, |d| {
             d.cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
@@ -131,14 +162,15 @@ fn tag_selector(
                 .on_mouse_down(MouseButton::Left, |_, window, cx| window.blur(cx))
         })
         .child(Icon::new(icons::TAG).size(px(12.0)).flex_none())
-        .child(div().max_w(px(84.0)).truncate().child(trigger_label))
-        .child(Icon::new(icons::CHEVRON_DOWN).size(px(12.0)).flex_none().text_color(t.muted_foreground));
+        .child(div().max_w(px(88.0)).truncate().child(trigger_label))
+        .child(Icon::new(icons::CHEVRON_DOWN).size(px(12.0)).flex_none().text_color(fg))
+        .test_support();
 
-    let popover = Popover::new()
+    Popover::new()
         .id("addons-tag")
         .side(Side::Bottom)
         .align(Align::End)
-        .side_offset(8.0)
+        .side_offset(6.0)
         .content_width(px(180.0))
         .content_style(|d| d.p(px(4.0)))
         .when(!ready, |p| p.open(false))
@@ -146,7 +178,7 @@ fn tag_selector(
         .content_with(move |ctx, _window, cx| {
             let t = cx.tokens();
             let state = catalog.read(cx);
-            let current = state.selected_tag();
+            let current = state.selected_tag().as_ref();
             let rows = state
                 .tags
                 .iter()
@@ -169,52 +201,45 @@ fn tag_selector(
                     )
                     .child(scrollbar_overlay("addons-tag-scrollbar", &scroll, ScrollbarAxis::Vertical)),
             )
-        });
-
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .pl(px(6.0))
-        .border_l_1()
-        .border_color(alpha(t.border, 0.8))
-        .when(!ready, |d| d.opacity(0.5))
-        .child(popover)
-}
-
-/// One segment of the List / Grid layout switcher inside the Display popover.
-fn layout_option(mode: AddonViewMode, active: bool, t: &Tokens) -> impl IntoElement {
-    let (id, icon, label) = match mode {
-        AddonViewMode::List => ("addons-view-list", icons::LIST, "List"),
-        AddonViewMode::Grid => ("addons-view-grid", icons::LAYOUT_GRID, "Grid"),
-    };
-    let active_bg = t.accent;
-    let hover_bg = alpha(t.accent, 0.5);
-    let fg = if active { t.foreground } else { t.muted_foreground };
-    let hover_fg = t.foreground;
-
-    div()
-        .id(id)
-        .flex()
-        .flex_1()
-        .items_center()
-        .justify_center()
-        .gap(px(6.0))
-        .h(px(26.0))
-        .rounded(radius::SM)
-        .text_xs_tw()
-        .text_color(fg)
-        .cursor_pointer()
-        .when(active, |d| d.bg(active_bg).font_weight(FontWeight::MEDIUM))
-        .when(!active, |d| d.hover(move |s| s.bg(hover_bg).text_color(hover_fg)))
-        .on_click(move |_, _window, cx| {
-            state::preferences(cx).update(cx, |p, cx| p.set_addon_view_mode(mode, cx));
         })
-        .child(Icon::new(icon).size(px(14.0)).flex_none())
-        .child(label)
 }
 
-/// One sort row inside the Display popover.
+/// One segment of the joined List / Grid switcher on the right toolbar rail.
+fn layout_segment(mode: AddonViewMode, active: bool, ready: bool, t: &Tokens) -> impl IntoElement {
+    let (id, icon, tip, first) = match mode {
+        AddonViewMode::List => ("addons-view-list", icons::LIST, "List view", true),
+        AddonViewMode::Grid => ("addons-view-grid", icons::LAYOUT_GRID, "Grid view", false),
+    };
+    let (bg, fg, hover_bg, hover_fg) = segment_colors(active, t);
+
+    Tooltip::new(tip).side(Side::Bottom).h_full().child(
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(30.0))
+            .h(px(28.0))
+            .border_1()
+            .border_color(alpha(t.border, 0.85))
+            .when(!first, |d| d.border_l_0())
+            .when(first, |d| d.rounded_tl(radius::MD).rounded_bl(radius::MD))
+            .bg(bg)
+            .text_color(fg)
+            .when(!ready, |d| d.opacity(0.5))
+            .when(ready, |d| {
+                d.cursor_pointer().hover(move |s| s.bg(hover_bg).text_color(hover_fg)).on_click(
+                    move |_, _window, cx| {
+                        state::preferences(cx).update(cx, |p, cx| p.set_addon_view_mode(mode, cx));
+                    },
+                )
+            })
+            .child(Icon::new(icon).size(px(13.0)).flex_none())
+            .test_support(),
+    )
+}
+
+/// One sort row inside the Sort popover.
 fn sort_option(sort: AddonSort, active: bool, ctx: PopoverCtx, t: &Tokens) -> impl IntoElement {
     let hover_bg = alpha(t.accent, 0.7);
     let selected_bg = alpha(t.accent, 0.45);
@@ -252,62 +277,49 @@ fn sort_option(sort: AddonSort, active: bool, ctx: PopoverCtx, t: &Tokens) -> im
         .when(active, |d| d.child(Icon::new(icons::CHECK).size(px(12.0)).flex_none().text_color(t.primary)))
 }
 
-/// Consolidated Display popover combining the List/Grid view toggle and the Sort order menu.
-fn display_popover(view_mode: AddonViewMode, sort: AddonSort, ready: bool, t: &Tokens) -> impl IntoElement {
-    let non_default_sort = sort != AddonSort::Default;
+/// Joined Sort popover segment sitting between the layout switcher and Refresh.
+fn sort_segment(sort: AddonSort, ready: bool, t: &Tokens) -> impl IntoElement {
+    let non_default = sort != AddonSort::Default;
+    let (bg, fg, hover_bg, hover_fg) = segment_colors(non_default, t);
 
-    let trigger = div().when(ready, |d| d.on_mouse_down(MouseButton::Left, |_, window, cx| window.blur(cx))).child(
-        Button::new("addons-display")
-            .variant(ButtonVariant::Outline)
-            .size(ButtonSize::Sm)
-            .has_icon(true)
-            .disabled(!ready)
-            .when(non_default_sort, |b| b.border_color(alpha(t.primary, 0.45)))
-            .child(Icon::new(icons::SETTINGS_2).size(px(14.0)).text_color(if non_default_sort {
-                t.primary
-            } else {
-                t.muted_foreground
-            }))
-            .child("Display")
-            .when(non_default_sort, |b| b.child(div().size(px(5.0)).rounded_full().bg(t.primary)))
-            .child(Icon::new(icons::CHEVRON_DOWN).size(px(12.0)).text_color(t.muted_foreground)),
-    );
+    let trigger = div()
+        .id("addons-sort-trigger")
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .h(px(28.0))
+        .px(px(10.0))
+        .border_1()
+        .border_l_0()
+        .border_color(alpha(t.border, 0.85))
+        .bg(bg)
+        .text_xs_tw()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .when(!ready, |d| d.opacity(0.5))
+        .when(ready, |d| {
+            d.cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| window.blur(cx))
+        })
+        .child(Icon::new(sort_icon(sort.key())).size(px(13.0)).flex_none())
+        .child(sort_short_label(sort))
+        .child(Icon::new(icons::CHEVRON_DOWN).size(px(12.0)).flex_none().text_color(fg))
+        .test_support();
 
     Popover::new()
-        .id("addons-display-popover")
+        .id("addons-sort-popover")
         .side(Side::Bottom)
         .align(Align::End)
         .side_offset(6.0)
-        .content_width(px(220.0))
-        .content_style(|d| d.p(px(8.0)))
+        .content_width(px(210.0))
+        .content_style(|d| d.p(px(4.0)))
         .when(!ready, |p| p.open(false))
         .trigger(trigger)
         .content_with(move |ctx, _window, cx| {
             let t = cx.tokens();
             let sort_rows = AddonSort::ALL.into_iter().map(|s| sort_option(s, s == sort, ctx.clone(), &t));
-
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(section_heading("LAYOUT", &t))
-                .child(
-                    div()
-                        .id("addons-view-mode")
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .p(px(3.0))
-                        .rounded(radius::MD)
-                        .border_1()
-                        .border_color(alpha(t.border, 0.8))
-                        .bg(alpha(t.muted, 0.4))
-                        .child(layout_option(AddonViewMode::List, view_mode == AddonViewMode::List, &t))
-                        .child(layout_option(AddonViewMode::Grid, view_mode == AddonViewMode::Grid, &t)),
-                )
-                .child(div().h(px(1.0)).w_full().my(px(4.0)).bg(alpha(t.border, 0.7)))
-                .child(section_heading("SORT BY", &t))
-                .child(div().flex().flex_col().gap(px(1.0)).children(sort_rows))
+            div().flex().flex_col().gap(px(1.0)).child(section_heading("SORT BY", &t)).children(sort_rows)
         })
 }
 
@@ -372,79 +384,127 @@ impl AddonsToolbar {
 impl Render for AddonsToolbar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
+        let left_inset = shell::titlebar::content_left_inset(state::user(cx).read(cx).is_authenticated());
+
         let catalog = self.catalog.read(cx);
-        let ready = catalog.is_ready;
-        let refreshing = catalog.is_refreshing;
+        let (ready, refreshing) = (catalog.is_ready, catalog.is_refreshing);
         let selected_tag = catalog.selected_tag();
         let prefs = state::preferences(cx).read(cx);
         let (view_mode, sort) = (prefs.addon_view_mode, prefs.addon_sort);
 
         let search_focused = ready && self.search.read(cx).focus_handle(cx).is_focused(window);
-        let tag_control = tag_selector(self.catalog.clone(), selected_tag, self.tag_scroll.clone(), ready, &t);
+        let seg_border = alpha(t.border, 0.85);
+        let seg_bg = alpha(t.muted, 0.35);
+        let hover_bg = alpha(t.accent, 0.55);
+        let fg = t.foreground;
 
-        let refresh_icon = if refreshing {
-            spinner().with_size(px(14.0)).into_any_element()
-        } else {
-            Icon::new(icons::REFRESH_CW).size(px(14.0)).into_any_element()
-        };
-
-        // Leave the outer flex container draggable so empty space on both sides of the centered group moves the window.
-        div().flex().w_full().min_w_0().items_center().justify_center().child(
+        let refresh_disabled = !ready || refreshing;
+        let refresh_segment = Tooltip::new("Refresh catalog").side(Side::Bottom).h_full().child(
             div()
-                .no_drag()
+                .id("addons-refresh")
                 .flex()
-                .flex_1()
-                .min_w_0()
-                .max_w(px(560.0))
                 .items_center()
-                .gap(px(8.0))
-                // Render the tag selector as a sibling of `Input` inside a shared bordered frame so clicking a tag
-                // never enters `RawInput`'s focus-tracking subtree.
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .h(px(32.0))
-                        .pr(px(6.0))
-                        .rounded(radius::MD)
-                        .border_1()
-                        .border_color(if search_focused { t.ring } else { t.input })
-                        .bg(alpha(t.input, 0.3))
-                        .child(
-                            div()
-                                .relative()
-                                .min_w_0()
-                                .flex_1()
-                                .when(search_focused, |d| d.on_mouse_down_out(|_, window, cx| window.blur(cx)))
-                                .child(
-                                    Input::search(&self.search)
-                                        .cleanable(true)
-                                        .disabled(!ready)
-                                        .h(px(30.0))
-                                        .pr(px(8.0))
-                                        .w_full()
-                                        .border_0()
-                                        .bg(transparent_black())
-                                        .shadow(vec![]),
-                                ),
-                        )
-                        .child(tag_control),
-                )
-                .child(display_popover(view_mode, sort, ready, &t))
-                .child(
-                    Tooltip::new("Refresh catalog").side(Side::Bottom).child(
-                        Button::new("addons-refresh")
-                            .variant(ButtonVariant::Outline)
-                            .size(ButtonSize::Icon)
-                            .w(px(32.0))
-                            .h(px(32.0))
-                            .disabled(!ready || refreshing)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-                            .child(refresh_icon),
+                .justify_center()
+                .w(px(30.0))
+                .h(px(28.0))
+                .border_1()
+                .border_l_0()
+                .border_color(seg_border)
+                .rounded_tr(radius::MD)
+                .rounded_br(radius::MD)
+                .bg(seg_bg)
+                .text_color(t.muted_foreground)
+                .when(refresh_disabled, |d| d.opacity(0.5))
+                .when(!refresh_disabled, |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg).text_color(fg))
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                })
+                .when(refreshing, |d| d.child(spinner().with_size(px(13.0))))
+                .when(!refreshing, |d| d.child(Icon::new(icons::REFRESH_CW).size(px(13.0))))
+                .test_support(),
+        );
+
+        // Leading spacer, interior gap, and any slack stay draggable so the title bar still moves the window.
+        div()
+            .flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .when(left_inset > 0.0, |d| d.child(div().flex_none().w(px(left_inset))))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .no_drag()
+                            .flex()
+                            .min_w_0()
+                            .items_center()
+                            .h(px(28.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .min_w(px(140.0))
+                                    .w(px(224.0))
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .h_full()
+                                    .pl(px(9.0))
+                                    .pr(px(4.0))
+                                    .border_1()
+                                    .border_color(if search_focused { alpha(t.ring, 0.7) } else { seg_border })
+                                    .rounded_tl(radius::MD)
+                                    .rounded_bl(radius::MD)
+                                    .bg(if search_focused { alpha(t.muted, 0.5) } else { seg_bg })
+                                    .child(
+                                        Icon::new(icons::SEARCH)
+                                            .size(px(13.0))
+                                            .flex_none()
+                                            .text_color(t.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .when(search_focused, |d| {
+                                                d.on_mouse_down_out(|_, window, cx| window.blur(cx))
+                                            })
+                                            .child(
+                                                Input::new(&self.search)
+                                                    .cleanable(true)
+                                                    .disabled(!ready)
+                                                    .h(px(26.0))
+                                                    .px(px(2.0))
+                                                    .py(px(0.0))
+                                                    .w_full()
+                                                    .border_0()
+                                                    .bg(transparent_black())
+                                                    .shadow(vec![])
+                                                    .text_xs_tw(),
+                                            ),
+                                    ),
+                            )
+                            .child(tag_segment(self.catalog.clone(), selected_tag, self.tag_scroll.clone(), ready, &t)),
+                    )
+                    .child(
+                        div()
+                            .no_drag()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(px(28.0))
+                            .child(layout_segment(AddonViewMode::List, view_mode == AddonViewMode::List, ready, &t))
+                            .child(layout_segment(AddonViewMode::Grid, view_mode == AddonViewMode::Grid, ready, &t))
+                            .child(sort_segment(sort, ready, &t))
+                            .child(refresh_segment),
                     ),
-                ),
-        )
+            )
     }
 }

@@ -11,7 +11,7 @@ use cam_core::{
     api::AddonManifest,
     config::{AddonSort, AddonSortKey},
 };
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription};
+use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Subscription};
 
 use crate::{
     state::{
@@ -36,7 +36,7 @@ pub struct CatalogState {
     /// Search text applied to the list (already debounced).
     search_query: String,
     /// Tag the list is filtered by, [`ALL_TAG`] for no tag filter.
-    selected_tag: String,
+    selected_tag: SharedString,
     /// True while the toolbar's refresh is running.
     pub is_refreshing: bool,
     /// Every entry of `source`: new addons first (newest first), then by name.
@@ -78,7 +78,7 @@ impl CatalogState {
         let mut this = Self {
             is_ready: false,
             search_query: String::new(),
-            selected_tag: ALL_TAG.to_string(),
+            selected_tag: SharedString::new_static(ALL_TAG),
             is_refreshing: false,
             addons: Vec::new(),
             tags: vec![ALL_TAG.to_string()],
@@ -142,11 +142,11 @@ impl CatalogState {
         }
     }
 
-    pub fn selected_tag(&self) -> &str {
+    pub fn selected_tag(&self) -> &SharedString {
         &self.selected_tag
     }
 
-    pub fn set_selected_tag(&mut self, tag: String, cx: &mut Context<Self>) {
+    pub fn set_selected_tag(&mut self, tag: SharedString, cx: &mut Context<Self>) {
         if self.selected_tag != tag {
             self.selected_tag = tag;
             self.filter_rev += 1;

@@ -38,6 +38,15 @@ pub const fn slot_left_offset(has_daru: bool) -> f32 {
     BAR_PADDING_X + LOGO_PADDING_X * 2.0 + LOGO_WIDTH + slot_px
 }
 
+/// Leading draggable spacer inside the title bar slot that aligns top-level page toolbars (Dashboard, Addons,
+/// Developer) to the same horizontal origin just past the sidebar edge, preventing horizontal jumps when switching
+/// pages.
+#[inline]
+pub const fn content_left_inset(has_daru: bool) -> f32 {
+    let inset = super::SIDEBAR_WIDTH + 12.0 - slot_left_offset(has_daru);
+    if inset > 0.0 { inset } else { 0.0 }
+}
+
 #[derive(Default)]
 pub struct TitleBarSlot(pub Option<AnyView>);
 impl Global for TitleBarSlot {}
