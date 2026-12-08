@@ -122,10 +122,10 @@ impl DeveloperPage {
                 q.fetch_owned(cx);
             }
         });
-        let weak = cx.entity().downgrade();
+        let page = cx.entity();
         let toolbar = {
             let queries = queries.clone();
-            cx.new(|cx| DeveloperToolbar::new(weak, queries, cx))
+            cx.new(|cx| DeveloperToolbar::new(&page, queries, cx))
         };
         cx.observe(&queries, |this, _, cx| {
             this.sync_slot(cx);
@@ -194,17 +194,36 @@ impl DeveloperPage {
         Host { page: cx.entity().downgrade(), queries: self.queries.clone() }
     }
 
-    /// The toolbar lives in the title bar only while the list is shown and the data is loaded.
+    /// The toolbar lives in the title bar while signed in and either the form is open or owned data is loaded.
     fn sync_slot(&mut self, cx: &mut Context<Self>) {
-        let want = self.view == View::List
-            && state::user(cx).read(cx).is_authenticated()
-            && self.queries.read(cx).owned(cx).data.is_some();
+        let want = state::user(cx).read(cx).is_authenticated()
+            && (self.view == View::Form || self.queries.read(cx).owned(cx).data.is_some());
         if want && !self.slot_shown {
             titlebar::set_slot(cx, self.toolbar.clone());
             self.slot_shown = true;
         } else if !want && self.slot_shown {
             titlebar::clear_slot(cx);
             self.slot_shown = false;
+        }
+    }
+
+    pub(crate) fn is_form_open(&self) -> bool {
+        self.view == View::Form
+    }
+
+    pub(crate) fn is_form_busy(&self, cx: &gpui_kit::App) -> bool {
+        self.publish_form.as_ref().is_some_and(|f| f.read(cx).is_busy(cx))
+    }
+
+    pub(crate) fn is_form_update(&self, cx: &gpui_kit::App) -> bool {
+        self.publish_form.as_ref().is_some_and(|f| f.read(cx).is_resuming(cx))
+    }
+
+    pub(crate) fn request_close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = self.publish_form.clone() {
+            form.update(cx, |f, cx| f.handle_back(window, cx));
+        } else {
+            self.close_form(cx);
         }
     }
 
@@ -232,6 +251,7 @@ impl DeveloperPage {
         }
         let form = cx.new(|cx| PublishAddonForm::new(window, cx));
         cx.subscribe(&form, |this, _, _: &PublishFormEvent, cx| this.close_form(cx)).detach();
+        cx.observe(&form, |_, _, cx| cx.notify()).detach();
         self.publish_form = Some(form);
     }
 

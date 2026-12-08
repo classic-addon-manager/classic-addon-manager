@@ -88,7 +88,15 @@ impl PublishAddonForm {
         Self { form, fields, scroll, already_open_shown: false }
     }
 
-    fn handle_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn is_busy(&self, cx: &gpui_kit::App) -> bool {
+        self.form.read(cx).busy()
+    }
+
+    pub(crate) fn is_resuming(&self, cx: &gpui_kit::App) -> bool {
+        self.form.read(cx).submission_id.is_some()
+    }
+
+    pub(crate) fn handle_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if is_publish_form_dirty(&self.form.read(cx).form, &PublishFormState::default()) {
             let this = cx.entity();
             alert_dialog::confirm(
