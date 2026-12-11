@@ -17,29 +17,26 @@ pub struct PublishFormState {
 /// list and an absent one.
 pub fn is_publish_form_dirty(form: &PublishFormState, baseline: &PublishFormState) -> bool {
     let keys: std::collections::BTreeSet<&String> = form.values.keys().chain(baseline.values.keys()).collect();
-    for key in keys {
-        let a = form.values.get(key);
-        let b = baseline.values.get(key);
-        if matches!(a, Some(WireValue::List(_))) || matches!(b, Some(WireValue::List(_))) {
-            let empty = Vec::new();
-            let list_a = if let Some(WireValue::List(l)) = a { l } else { &empty };
-            let list_b = if let Some(WireValue::List(l)) = b { l } else { &empty };
-            if list_a != list_b {
-                return true;
-            }
-            continue;
-        }
-        let blank = |v: Option<&WireValue>| {
-            matches!(v, Some(WireValue::Text(s)) if s.is_empty()) || matches!(v, Some(WireValue::Bool(false)))
-        };
-        if (a.is_none() && blank(b)) || (b.is_none() && blank(a)) {
-            continue;
-        }
-        if a != b {
-            return true;
-        }
+    keys.into_iter().any(|key| value_differs(form.values.get(key), baseline.values.get(key)))
+        || form.icon_asset_id != baseline.icon_asset_id
+}
+
+/// Whether two values of one field differ, with the rules of [`is_publish_form_dirty`]: empty text, `false` and an
+/// absent value count as equal, and so do an empty list and an absent one.
+pub fn value_differs(a: Option<&WireValue>, b: Option<&WireValue>) -> bool {
+    if matches!(a, Some(WireValue::List(_))) || matches!(b, Some(WireValue::List(_))) {
+        let empty = Vec::new();
+        let list_a = if let Some(WireValue::List(l)) = a { l } else { &empty };
+        let list_b = if let Some(WireValue::List(l)) = b { l } else { &empty };
+        return list_a != list_b;
     }
-    form.icon_asset_id != baseline.icon_asset_id
+    let blank = |v: Option<&WireValue>| {
+        matches!(v, Some(WireValue::Text(s)) if s.is_empty()) || matches!(v, Some(WireValue::Bool(false)))
+    };
+    if (a.is_none() && blank(b)) || (b.is_none() && blank(a)) {
+        return false;
+    }
+    a != b
 }
 
 /// The values to submit: an absent `icon_asset_id` preserves the server's icon, `''` removes it, a UUID replaces it.

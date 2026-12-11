@@ -1,6 +1,6 @@
 //! Detail pane of a published addon: ambient editorial hero, underline tab bar (`Overview`, `Analytics`, `Listing`,
 //! `Activity`), data-first overview (review tracker/notice, 4-card KPI strip, daily downloads, version adoption, and
-//! listing health checklist), and inline edit mode.
+//! listing health checklist). Editing opens the full-page editor.
 use std::rc::Rc;
 
 use cam_core::api::developer::{
@@ -23,7 +23,7 @@ use gpui_kit::{
 use super::{
     Selection,
     bits::{MetaCell, StatusChip, declaration_card, dot_pill, loading_block, mono_pill, soft_pill, surface_card},
-    edit_panel::{AddonEditPanel, EditPanelEvent, EditPanelProps},
+    editor::EditorTarget,
     fmt,
     host::Host,
     owned::{AddonReview, OwnedAddon, ReviewHistoryTone, ReviewOutcome, latest_review},
@@ -38,12 +38,6 @@ use crate::ui::{
     addon_icon::{AddonIcon, AddonIconSize, addon_icon_url},
     format::time_ago,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    View,
-    Edit,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AddonTab {
@@ -81,10 +75,8 @@ pub struct AddonDetails {
     host: Host,
     queries: Entity<DevQueries>,
     tab: AddonTab,
-    mode: Mode,
     /// Period for the Overview daily-downloads chart, 7 or 30.
     overview_period: u32,
-    edit_panel: Option<Entity<AddonEditPanel>>,
     statistics: Option<Entity<AddonStatistics>>,
     review_view: Option<(AddonReview, Entity<ReviewStatus>)>,
     /// Submission whose values were requested for editing or diffing.
@@ -117,9 +109,7 @@ impl AddonDetails {
             host,
             queries,
             tab: AddonTab::Overview,
-            mode: Mode::View,
             overview_period: 30,
-            edit_panel: None,
             statistics: None,
             review_view: None,
             pending_requested: pending_id,
@@ -159,8 +149,6 @@ impl AddonDetails {
     }
 
     fn select_tab(&mut self, tab: AddonTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = Mode::View;
-        self.edit_panel = None;
         if tab == AddonTab::Analytics && self.statistics.is_none() {
             let uuid = self.addon.uuid.clone();
             self.statistics = Some(cx.new(|cx| AddonStatistics::new(uuid, window, cx)));
@@ -169,18 +157,10 @@ impl AddonDetails {
         cx.notify();
     }
 
+    /// Opens the full-page editor on this addon's listing (or on its in-review or rejected update).
     fn start_edit(&mut self, cx: &mut Context<Self>) {
-        self.tab = AddonTab::Listing;
-        self.mode = Mode::Edit;
-        self.edit_panel = None;
-        self.sync_pending(cx);
-        cx.notify();
-    }
-
-    fn leave_edit(&mut self, cx: &mut Context<Self>) {
-        self.mode = Mode::View;
-        self.edit_panel = None;
-        cx.notify();
+        let review = latest_review(&self.addon.review_history);
+        self.host.edit(EditorTarget::Addon { addon: Box::new(self.addon.clone()), review }, cx);
     }
 
     fn display(&self, form: Option<&PublishFormState>) -> OwnedAddon {
@@ -205,7 +185,7 @@ impl AddonDetails {
 }
 
 impl Render for AddonDetails {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let (loaded, stats_view) = {
             let q = self.queries.read(cx);
@@ -214,19 +194,6 @@ impl Render for AddonDetails {
         let form = loaded.values.as_ref().map(values_to_form);
         let display = self.display(form.as_ref());
         let review = latest_review(&display.review_history);
-        let pending_id = Self::pending_id(review);
-        let editing = self.mode == Mode::Edit;
-        let pending = match (editing, pending_id) {
-            (true, Some(id)) => self.queries.read(cx).values(Some(&EditorSource::Submission { id }), cx),
-            _ => Default::default(),
-        };
-        let pending_form = pending.values.as_ref().map(values_to_form);
-
-        let submit_label = match review.map(|r| r.status) {
-            Some(ReviewOutcome::InReview) => "Update submission",
-            Some(ReviewOutcome::Rejected) => "Resubmit for review",
-            _ => "Submit for review",
-        };
         let edit_label = match review.map(|r| r.status) {
             Some(ReviewOutcome::Rejected) => "Revise changes",
             Some(ReviewOutcome::InReview) => "Edit pending",
@@ -251,84 +218,32 @@ impl Render for AddonDetails {
             cx,
         );
 
-        let body: AnyElement =
-            if editing {
-                if loaded.loading || pending.loading {
-                    loading_block("Loading declaration...", cx).py(px(64.0)).into_any_element()
-                } else if let Some(error) = loaded.error.clone() {
-                    div().text_sm_tw().text_color(t.destructive).child(error).into_any_element()
-                } else if let Some(id) = pending_id
-                    && pending_form.is_none()
-                {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(12.0))
-                        .py(px(64.0))
-                        .child(div().text_center().text_sm_tw().text_color(t.destructive).child(
-                            pending.error.clone().unwrap_or_else(|| "This submission could not be loaded.".into()),
-                        ))
-                        .child(Button::new("pending-retry").variant(ButtonVariant::Outline).label("Retry").on_click({
-                            let queries = self.queries.clone();
-                            move |_, _, cx| {
-                                queries.update(cx, |q, cx| q.refetch_values(&EditorSource::Submission { id }, cx))
-                            }
-                        }))
-                        .into_any_element()
-                } else {
-                    if self.edit_panel.is_none() {
-                        let initial = pending_form.or(form).unwrap_or_default();
-                        let props = EditPanelProps {
-                            initial,
-                            initial_submission_id: pending_id,
-                            name_locked: true,
-                            require_changes: review.map(|r| r.status) != Some(ReviewOutcome::Rejected),
-                            intro_title: EditPanelProps::DEFAULT_TITLE,
-                            intro_note: EditPanelProps::DEFAULT_NOTE,
-                            submit_label,
-                            scroll: Some(self.scroll.clone()),
-                        };
-                        let panel = cx.new(|cx| AddonEditPanel::new(props, window, cx));
-                        cx.subscribe(&panel, |this, _, event: &EditPanelEvent, cx| match event {
-                            EditPanelEvent::Cancel => this.leave_edit(cx),
-                            EditPanelEvent::Submitted => {
-                                this.leave_edit(cx);
-                                this.host.refresh(cx).detach();
-                            }
-                        })
-                        .detach();
-                        self.edit_panel = Some(panel);
+        let body: AnyElement = {
+            match self.tab {
+                AddonTab::Overview => self.overview_pane(
+                    &display,
+                    form.as_ref(),
+                    stats_view.stats.as_ref(),
+                    stats_view.loading,
+                    review,
+                    cx,
+                ),
+                AddonTab::Analytics => match &self.statistics {
+                    Some(s) => s.clone().into_any_element(),
+                    None => div().into_any_element(),
+                },
+                AddonTab::Listing => {
+                    if loaded.loading && display.description.is_empty() && display.repo.is_empty() {
+                        loading_block("Loading declaration...", cx).py(px(64.0)).into_any_element()
+                    } else if let Some(error) = loaded.error.clone() {
+                        div().text_sm_tw().text_color(t.destructive).child(error).into_any_element()
+                    } else {
+                        self.listing_pane(&display, form.as_ref(), &t)
                     }
-                    self.edit_panel.clone().unwrap().into_any_element()
                 }
-            } else {
-                match self.tab {
-                    AddonTab::Overview => self.overview_pane(
-                        &display,
-                        form.as_ref(),
-                        stats_view.stats.as_ref(),
-                        stats_view.loading,
-                        review,
-                        cx,
-                    ),
-                    AddonTab::Analytics => match &self.statistics {
-                        Some(s) => s.clone().into_any_element(),
-                        None => div().into_any_element(),
-                    },
-                    AddonTab::Listing => {
-                        if loaded.loading && display.description.is_empty() && display.repo.is_empty() {
-                            loading_block("Loading declaration...", cx).py(px(64.0)).into_any_element()
-                        } else if let Some(error) = loaded.error.clone() {
-                            div().text_sm_tw().text_color(t.destructive).child(error).into_any_element()
-                        } else {
-                            self.listing_pane(&display, form.as_ref(), &t)
-                        }
-                    }
-                    AddonTab::Activity => self.activity_pane(&display, cx),
-                }
-            };
+                AddonTab::Activity => self.activity_pane(&display, cx),
+            }
+        };
 
         div().size_full().min_h_0().flex().flex_col().child(hero).child(
             ScrollArea::new("addon-details-scroll")
@@ -498,20 +413,14 @@ impl AddonDetails {
         let actions = div().flex().flex_none().items_center().child(
             Button::new("addon-edit")
                 .size(ButtonSize::Sm)
-                .label(if self.mode == Mode::Edit { "Close editor" } else { edit_label })
+                .label(edit_label)
                 .disabled(edit_disabled)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.mode == Mode::Edit {
-                        this.leave_edit(cx);
-                    } else {
-                        this.start_edit(cx);
-                    }
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.start_edit(cx))),
         );
 
         let tab_bar =
             div().mt(px(10.0)).flex().items_center().gap(px(20.0)).children(AddonTab::ALL.into_iter().map(|tab| {
-                let active = self.tab == tab && self.mode == Mode::View;
+                let active = self.tab == tab;
                 let border_color = if active { t.primary } else { gpui_kit::transparent_black() };
                 let label_color = if active { t.foreground } else { t.muted_foreground };
                 let fg = t.foreground;

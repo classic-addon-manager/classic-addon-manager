@@ -1,6 +1,6 @@
 //! Title-bar slot for the Developer workspace: a compact `</> Developer / <selection>` breadcrumb aligned to the
-//! workspace column, a joined `[ Refresh | + New addon ]` action group matching `DetailTitleBar`, and a
-//! `<- Developer / New addon` breadcrumb while the publish form is open.
+//! workspace column, a joined `[ Refresh | + New addon ]` action group matching `DetailTitleBar`, and while the editor
+//! is open `<- Developer / New addon` or `</> Developer / <- <addon> / Edit listing`, whose back link leaves it.
 use std::time::Instant;
 
 use cam_ui::{
@@ -15,7 +15,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use super::{Breadcrumb, DeveloperPage, queries::DevQueries};
+use super::{Breadcrumb, DeveloperPage, editor::EditorCrumb, queries::DevQueries};
 use crate::{
     state,
     ui::shell::{self, titlebar::NoDrag as _},
@@ -64,13 +64,16 @@ impl DeveloperToolbar {
         .detach();
     }
 
-    fn render_form_breadcrumb(&self, left_inset: f32, busy: bool, is_update: bool, t: &Tokens) -> gpui_kit::AnyElement {
+    fn render_form_breadcrumb(&self, left_inset: f32, crumb: EditorCrumb, t: &Tokens) -> gpui_kit::AnyElement {
+        let EditorCrumb { parent, leaf, busy } = crumb;
         let fg = t.foreground;
         let muted = t.muted_foreground;
         let primary = t.primary;
         let hover_bg = alpha(t.accent, 0.5);
         let page = self.page.clone();
-        let leaf = if is_update { "Update submission" } else { "New addon" };
+        // The back link leaves the editor: `<- Developer` for a new addon, `<- <addon>` when editing one.
+        let has_parent = parent.is_some();
+        let back_label = parent.unwrap_or_else(|| "Developer".into());
 
         div()
             .flex()
@@ -86,17 +89,33 @@ impl DeveloperToolbar {
                     .gap(px(8.0))
                     .min_w_0()
                     .text_xs_tw()
+                    .when(has_parent, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(6.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(primary)
+                                .child(Icon::new(icons::CODE_XML).size(px(13.0)))
+                                .child("Developer"),
+                        )
+                        .child(div().flex_none().text_color(alpha(muted, 0.5)).child("/"))
+                    })
                     .child(
                         div()
                             .id("dev-form-back")
                             .flex()
-                            .flex_none()
+                            .min_w_0()
+                            .flex_shrink(1.0)
+                            .max_w(px(220.0))
                             .items_center()
                             .gap(px(6.0))
                             .rounded(radius::MD)
                             .px(px(8.0))
                             .py(px(5.0))
-                            .ml(px(-8.0))
+                            .when(!has_parent, |d| d.ml(px(-8.0)))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if busy { muted } else { fg })
                             .when(busy, |d| d.opacity(0.5))
@@ -107,12 +126,13 @@ impl DeveloperToolbar {
                                     },
                                 )
                             })
-                            .child(Icon::new(icons::ARROW_LEFT).size(px(14.0)))
-                            .child("Developer")
+                            .child(Icon::new(icons::ARROW_LEFT).size(px(14.0)).flex_none())
+                            .child(div().min_w_0().truncate().child(back_label))
                             .test_support(),
                     )
                     .child(div().text_color(alpha(muted, 0.5)).child("/"))
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).text_color(primary).child(leaf)),
+                    .child(div().flex_none().text_color(alpha(muted, 0.5)).child("/"))
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(primary).child(leaf)),
             )
             .into_any_element()
     }
@@ -126,10 +146,10 @@ impl Render for DeveloperToolbar {
 
         if let Some(page) = self.page.upgrade() {
             let p = page.read(cx);
-            if p.is_form_open() {
-                let busy = p.is_form_busy(cx);
-                let is_update = p.is_form_update(cx);
-                return self.render_form_breadcrumb(left_inset, busy, is_update, &t);
+            if p.is_form_open()
+                && let Some(crumb) = p.editor_crumb(cx)
+            {
+                return self.render_form_breadcrumb(left_inset, crumb, &t);
             }
         }
 

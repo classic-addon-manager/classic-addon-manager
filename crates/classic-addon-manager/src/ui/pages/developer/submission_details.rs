@@ -23,7 +23,7 @@ use gpui_kit::{
 use super::{
     bits::{MetaCell, declaration_card, dot_pill, loading_block, mono_pill, surface_card},
     dialogs::{WITHDRAW_SUBMISSION, Withdrawal},
-    edit_panel::{AddonEditPanel, EditPanelEvent, EditPanelProps},
+    editor::EditorTarget,
     fmt,
     host::Host,
     owned::{OwnedSubmission, OwnedSubmissionStatus},
@@ -64,10 +64,8 @@ pub struct SubmissionDetails {
     host: Host,
     queries: Entity<DevQueries>,
     tab: SubmissionTab,
-    editing: bool,
     show_earlier_comments: bool,
     withdrawal: Entity<Withdrawal>,
-    edit_panel: Option<Entity<AddonEditPanel>>,
     scroll: ScrollHandle,
 }
 
@@ -87,10 +85,8 @@ impl SubmissionDetails {
             host,
             queries,
             tab: SubmissionTab::Review,
-            editing: false,
             show_earlier_comments: false,
             withdrawal,
-            edit_panel: None,
             scroll: ScrollHandle::new(),
         }
     }
@@ -101,20 +97,17 @@ impl SubmissionDetails {
 
     fn select_tab(&mut self, tab: SubmissionTab, cx: &mut Context<Self>) {
         self.tab = tab;
-        self.editing = false;
-        self.edit_panel = None;
         cx.notify();
     }
 
+    /// Opens the full-page editor on this submission.
     fn start_edit(&mut self, cx: &mut Context<Self>) {
-        self.editing = true;
-        self.edit_panel = None;
-        cx.notify();
+        self.host.edit(EditorTarget::Submission(self.submission.clone()), cx);
     }
 }
 
 impl Render for SubmissionDetails {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let id = self.submission.id;
         let (loaded, detail_view) = {
@@ -196,37 +189,7 @@ impl Render for SubmissionDetails {
 
         let hero = self.render_hero(&view, &t, cx);
 
-        let body: AnyElement = if self.editing {
-            if self.edit_panel.is_none() {
-                let props = EditPanelProps {
-                    initial: form.clone(),
-                    initial_submission_id: Some(id),
-                    name_locked: kind == DeclarationKind::Update,
-                    require_changes: false,
-                    intro_title: if rejected { "Resubmit for review" } else { "Update submission" },
-                    intro_note: "Leaving this form discards unsent edits. Nothing goes live until this submission is approved.",
-                    submit_label: if rejected { "Resubmit for review" } else { "Update submission" },
-                    scroll: Some(self.scroll.clone()),
-                };
-                let panel = cx.new(|cx| AddonEditPanel::new(props, window, cx));
-                cx.subscribe(&panel, |this, _, event: &EditPanelEvent, cx| match event {
-                    EditPanelEvent::Cancel => {
-                        this.editing = false;
-                        this.edit_panel = None;
-                        cx.notify();
-                    }
-                    EditPanelEvent::Submitted => {
-                        this.editing = false;
-                        this.edit_panel = None;
-                        cx.notify();
-                        this.host.refresh(cx).detach();
-                    }
-                })
-                .detach();
-                self.edit_panel = Some(panel);
-            }
-            self.edit_panel.clone().unwrap().into_any_element()
-        } else {
+        let body: AnyElement = {
             match self.tab {
                 SubmissionTab::Review => self.render_review_tab(&view, &t, cx),
                 SubmissionTab::Listing => render_submitted_declaration(&form, kind, created_at.as_ref(), &t),
@@ -420,31 +383,20 @@ impl SubmissionDetails {
             );
         }
 
-        let cta_label = if self.editing {
-            "Close editor"
-        } else if status == SubmissionStatus::Rejected {
-            "Revise"
-        } else {
-            "Edit"
-        };
+        let cta_label = if status == SubmissionStatus::Rejected { "Revise" } else { "Edit" };
 
         let actions = div().flex().flex_none().items_center().when(can_revise, |d| {
-            d.child(Button::new("submission-revise").size(ButtonSize::Sm).label(cta_label).on_click(cx.listener(
-                |this, _, _, cx| {
-                    if this.editing {
-                        this.editing = false;
-                        this.edit_panel = None;
-                        cx.notify();
-                    } else {
-                        this.start_edit(cx);
-                    }
-                },
-            )))
+            d.child(
+                Button::new("submission-revise")
+                    .size(ButtonSize::Sm)
+                    .label(cta_label)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_edit(cx))),
+            )
         });
 
         let tab_bar = div().mt(px(10.0)).flex().items_center().gap(px(20.0)).children(
             SubmissionTab::ALL.into_iter().map(|tab| {
-                let active = self.tab == tab && !self.editing;
+                let active = self.tab == tab;
                 let border_color = if active { t.primary } else { gpui_kit::transparent_black() };
                 let label_color = if active { t.foreground } else { t.muted_foreground };
                 let fg = t.foreground;

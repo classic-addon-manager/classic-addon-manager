@@ -1,17 +1,17 @@
 //! Developer workspace: urgency-sorted master rail (`Needs action` then `Published`) with inline filter and portfolio
-//! footer, an editorial detail pane for the selected entry, and the form for publishing a new addon.
+//! footer, an editorial detail pane for the selected entry, and the full-page editor for publishing a new addon,
+//! editing a listing or revising a submission.
 mod bits;
 mod cta;
 mod details;
 mod dialogs;
-mod edit_panel;
+mod editor;
 mod fields;
 mod fmt;
 mod form;
 mod host;
 mod icon_picker;
 mod owned;
-mod publish_form;
 mod queries;
 mod review_status;
 mod review_tracker;
@@ -38,9 +38,9 @@ use gpui_kit::{
 use self::{
     bits::loading_block,
     details::AddonDetails,
+    editor::{AddonEditor, EditorCrumb, EditorEvent, EditorTarget},
     host::Host,
     owned::{OwnedAddon, OwnedAddonsData, OwnedSubmission, OwnedSubmissionStatus, ReviewOutcome, latest_review},
-    publish_form::{PublishAddonForm, PublishFormEvent},
     queries::DevQueries,
     submission_details::SubmissionDetails,
     toolbar::DeveloperToolbar,
@@ -117,7 +117,9 @@ pub struct DeveloperPage {
     auth_id: String,
     queries: Entity<DevQueries>,
     toolbar: Entity<DeveloperToolbar>,
-    publish_form: Option<Entity<PublishAddonForm>>,
+    editor: Option<Entity<AddonEditor>>,
+    /// What the editor opens on its next render (building it needs a window).
+    editor_target: Option<EditorTarget>,
     detail: Option<Detail>,
     slot_shown: bool,
 }
@@ -177,7 +179,8 @@ impl DeveloperPage {
             auth_id,
             queries,
             toolbar,
-            publish_form: None,
+            editor: None,
+            editor_target: None,
             detail: None,
             slot_shown: false,
         };
@@ -197,7 +200,8 @@ impl DeveloperPage {
         self.view = View::List;
         self.selection = None;
         self.filter_query.clear();
-        self.publish_form = None;
+        self.editor = None;
+        self.editor_target = None;
         self.detail = None;
         if !self.auth_id.is_empty() {
             self.queries.update(cx, |q, cx| {
@@ -229,12 +233,17 @@ impl DeveloperPage {
         self.view == View::Form
     }
 
-    pub(crate) fn is_form_busy(&self, cx: &gpui_kit::App) -> bool {
-        self.publish_form.as_ref().is_some_and(|f| f.read(cx).is_busy(cx))
-    }
-
-    pub(crate) fn is_form_update(&self, cx: &gpui_kit::App) -> bool {
-        self.publish_form.as_ref().is_some_and(|f| f.read(cx).is_resuming(cx))
+    /// The title-bar breadcrumb of the open editor.
+    pub(crate) fn editor_crumb(&self, cx: &gpui_kit::App) -> Option<EditorCrumb> {
+        if let Some(editor) = &self.editor {
+            return Some(editor.read(cx).crumb(cx));
+        }
+        let (parent, leaf): (Option<SharedString>, &str) = match self.editor_target.as_ref()? {
+            EditorTarget::New => (None, "New addon"),
+            EditorTarget::Addon { addon, .. } => (Some(addon.alias.clone().into()), "Edit listing"),
+            EditorTarget::Submission(s) => (Some(s.name.clone().into()), "Edit submission"),
+        };
+        Some(EditorCrumb { parent, leaf: leaf.into(), busy: false })
     }
 
     /// Breadcrumb trail for the currently selected addon or submission.
@@ -274,10 +283,10 @@ impl DeveloperPage {
     }
 
     pub(crate) fn request_close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(form) = self.publish_form.clone() {
-            form.update(cx, |f, cx| f.handle_back(window, cx));
+        if let Some(editor) = self.editor.clone() {
+            editor.update(cx, |e, cx| e.request_close(window, cx));
         } else {
-            self.close_form(cx);
+            self.close_form(false, cx);
         }
     }
 
@@ -286,28 +295,46 @@ impl DeveloperPage {
         cx.notify();
     }
 
+    /// Opens the editor for a new addon.
     pub(crate) fn open_form(&mut self, cx: &mut Context<Self>) {
-        // Needs a window to build the form fields: defer to the next render.
+        self.open_editor(EditorTarget::New, cx);
+    }
+
+    /// Opens the full-page editor. It is built on the next render, which has a window.
+    pub(crate) fn open_editor(&mut self, target: EditorTarget, cx: &mut Context<Self>) {
         self.view = View::Form;
+        self.editor = None;
+        self.editor_target = Some(target);
         self.sync_slot(cx);
         cx.notify();
     }
 
     fn ensure_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.publish_form.is_some() {
+        if self.editor.is_some() {
             return;
         }
-        let form = cx.new(|cx| PublishAddonForm::new(window, cx));
-        cx.subscribe(&form, |this, _, _: &PublishFormEvent, cx| this.close_form(cx)).detach();
-        cx.observe(&form, |_, _, cx| cx.notify()).detach();
-        self.publish_form = Some(form);
+        let target = self.editor_target.take().unwrap_or(EditorTarget::New);
+        let queries = self.queries.clone();
+        let editor = cx.new(|cx| AddonEditor::new(target, queries, window, cx));
+        cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
+            EditorEvent::Close { submitted } => this.close_form(*submitted, cx),
+        })
+        .detach();
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        self.editor = Some(editor);
     }
 
-    fn close_form(&mut self, cx: &mut Context<Self>) {
+    /// Back to the workspace, on the entry that was selected. After a submit everything is fetched again (list,
+    /// values, review), otherwise only the list.
+    fn close_form(&mut self, submitted: bool, cx: &mut Context<Self>) {
         self.view = View::List;
-        self.publish_form = None;
-        // Back on the list: fetch the owned addons again so it is current.
-        self.queries.update(cx, |q, cx| q.fetch_owned(cx));
+        self.editor = None;
+        self.editor_target = None;
+        if submitted {
+            DevQueries::retry(&self.queries, cx).detach();
+        } else {
+            self.queries.update(cx, |q, cx| q.fetch_owned(cx));
+        }
         self.sync_slot(cx);
         cx.notify();
     }
@@ -325,7 +352,7 @@ impl Render for DeveloperPage {
         }
         if self.view == View::Form {
             self.ensure_form(window, cx);
-            return div().size_full().min_h_0().child(self.publish_form.clone().unwrap()).into_any_element();
+            return div().size_full().min_h_0().children(self.editor.clone()).into_any_element();
         }
         let owned = self.queries.read(cx).owned(cx);
         let root = div().flex().flex_col().size_full().min_h_0();

@@ -181,6 +181,7 @@ impl RenderOnce for Button {
             ButtonVariant::Default | ButtonVariant::Destructive | ButtonVariant::Outline | ButtonVariant::Secondary
         );
         let link = self.variant == ButtonVariant::Link;
+        let hover_bg = hover_bg.filter(|_| self.style.background.is_none());
 
         let leading: Option<AnyElement> =
             if self.loading { Some(spinner().into_any_element()) } else { self.icon.map(|i| i.into_any_element()) };

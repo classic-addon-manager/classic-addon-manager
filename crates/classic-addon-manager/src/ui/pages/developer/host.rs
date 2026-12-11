@@ -1,7 +1,8 @@
-//! Callbacks the detail panes use to talk to the page (selection, list refresh, dropping a submission).
+//! Callbacks the detail panes use to talk to the page (selection, opening the editor, list refresh, dropping a
+//! submission).
 use gpui_kit::{App, Entity, Task, WeakEntity};
 
-use super::{DeveloperPage, Selection, queries::DevQueries};
+use super::{DeveloperPage, Selection, editor::EditorTarget, queries::DevQueries};
 
 #[derive(Clone)]
 pub struct Host {
@@ -13,6 +14,11 @@ impl Host {
     /// Selects this list entry.
     pub fn select(&self, selection: Selection, cx: &mut App) {
         let _ = self.page.update(cx, |page, cx| page.set_selection(Some(selection), cx));
+    }
+
+    /// Opens the full-page editor on this addon or submission.
+    pub fn edit(&self, target: EditorTarget, cx: &mut App) {
+        let _ = self.page.update(cx, |page, cx| page.open_editor(target, cx));
     }
 
     /// Fetches everything the page showed and the list again (`DevQueries::retry`). Resolves when finished.

@@ -1,26 +1,22 @@
-//! The declaration form: every field of an addon's declaration, including the keywords input and the dependencies
-//! combobox.
+//! The declaration form: every field of an addon's declaration, laid out as flat numbered sections.
 //!
 //! [`AddonDeclarationFields`] is a view over a [`DeclarationForm`] entity (the single source of truth: `form.form.values`).
-//! It renders `form.schema` grouped by `field.section` (`Section` cards), with the repo row (`github.com/` prefix + branch),
-//! the icon row after `alias`, the ko-fi hint link, the dependencies combobox (shared `Combobox`, filled from the
-//! app-wide addon catalog), the keywords `TagsInput`, toggle chips for multi-choice fields (capped by `max_items`),
-//! checkboxes and text inputs/areas.
+//! It renders `form.schema` grouped by `field.section` under `01 Identity`-style headings: the icon tile beside alias
+//! and name, the repo row (`github.com/` prefix + branch), tag chips for multi-choice fields (capped by `max_items`),
+//! the keywords `TagsInput`, a switch card for checkboxes (Library also picks the Library tag), the dependencies
+//! combobox (filled from the app-wide addon catalog) and the Ko-fi input.
 //! Without a schema it renders the muted paragraph (`schema_error` or `Loading…`).
 //!
 //! * Text inputs / text areas / tag inputs are stateful entities created once, when the schema arrives, and keyed by field key.
-//!   Typing pushes `WireValue`s into the form. Whenever the form changes (resume, loading) the entities are updated only when
-//!   their content differs, so there is no feedback loop and an unchanged value never clears the validation result.
-//! * `Field` is a label, a control and a hint with the error popover. In focus mode ([`ErrorMode::Focus`]) the popover
-//!   shows above the control while focus is inside the field. In label mode ([`ErrorMode::Label`]) an alert icon next
-//!   to the label shows it on hover. The popover is a pointer-transparent `Floating` layer, so it never steals focus.
-//! * `scroll_to_field(key)` centres the field (`addon-<key>`, its bounds are recorded every frame) in the
-//!   `ScrollHandle` passed with `set_scroll_handle` unless it is already fully visible.
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    rc::Rc,
-};
+//!   Typing pushes `WireValue`s into the form. Whenever the form changes (resume, revert, reset) the entities are updated
+//!   only when their content differs, so there is no feedback loop and an unchanged value never clears the validation result.
+//! * A field is a label row (required mark, `Edited` badge, counter), the control, its errors inline, its hint, and when
+//!   it differs from the form's baseline, the baseline value with a `Revert` link. A gold bar marks an edited field, a
+//!   red one a field with errors.
+//! * Immutable fields locked after publish are left out: the editor header shows them.
+//! * `scroll_to_field(key)` centres the field (its bounds are recorded every frame) and `scroll_to_section(title)`
+//!   brings a section heading to the top of the `ScrollHandle` passed with `set_scroll_handle`.
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use cam_core::api::developer::{
     declaration::{bool_of, list_of, text_of},
@@ -28,52 +24,27 @@ use cam_core::api::developer::{
 };
 use cam_ui::{
     components::{
-        Align, Button, ButtonSize, ButtonVariant, Checkbox, Combobox, ComboboxSide, CommandItem, Input, InputEvent,
-        InputState, Label, Section, Side, TagsChanged, TagsInput, Textarea, TextareaState, Toggle, ToggleSize,
-        ToggleVariant,
-        floating::{Floating, Placement},
-        text_area, text_input_with_value,
+        Combobox, ComboboxSide, CommandItem, Input, InputEvent, InputState, Switch, TagsChanged, TagsInput, Textarea,
+        TextareaState, text_area, text_input_with_value,
     },
     icons,
     theme::{Tokens, TokensExt, TwText, alpha, radius, shadow_xs},
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
     AnyElement, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement, Pixels, Render, ScrollHandle, SharedString, Size,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Window, canvas, div,
     prelude::FluentBuilder as _, px, transparent_black,
 };
 
 use super::{
-    form::{DeclarationForm, has_error},
+    form::{Baseline, DeclarationForm, LIBRARY_KEY, LIBRARY_TAG, LibraryTag},
     icon_picker::{self, IconChange},
 };
 use crate::state::{self, Load};
 use crate::ui::icon_cache::icon_img;
-
-/// Description shown under a section title, if the section has one.
-fn section_description(section: &str) -> Option<&'static str> {
-    (section == "Repository").then_some("GitHub user/repo and branch.")
-}
-
-/// Where the validation message of a [`field`](AddonDeclarationFields::field) shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ErrorMode {
-    /// Popover above the control while it has focus.
-    Focus,
-    /// Alert icon next to the label, popover on hover.
-    Label,
-}
-
-/// Per-field UI state: focus tracking (focus mode), popover anchor/measure cells and the icon hover (label mode).
-struct FieldUi {
-    focus: FocusHandle,
-    anchor: Rc<Cell<Bounds<Pixels>>>,
-    measured: Rc<Cell<Option<Size<Pixels>>>>,
-    hovered: bool,
-    _subs: [Subscription; 2],
-}
 
 /// Everything `render` reads from the form, copied once so the view can be borrowed mutably while building.
 struct Snapshot {
@@ -81,22 +52,57 @@ struct Snapshot {
     errors: FieldErrors,
     busy: bool,
     icon_url: Option<String>,
+    changed: Vec<&'static str>,
+    baseline: Option<Baseline>,
+    library_tag: LibraryTag,
 }
 
 impl Snapshot {
     fn errs(&self, key: &str) -> Vec<String> {
         self.errors.get(key).cloned().unwrap_or_default()
     }
+
+    fn changed(&self, key: &str) -> bool {
+        self.changed.contains(&key)
+    }
+
+    /// The baseline value of a changed field, as text for the `Live: …` line.
+    fn was(&self, key: &str, widget: Widget) -> Option<SharedString> {
+        if !self.changed(key) {
+            return None;
+        }
+        let base = &self.baseline.as_ref()?.form.values;
+        let text = match widget {
+            Widget::Checkbox => if bool_of(base, key) { "On" } else { "Off" }.to_owned(),
+            Widget::EnumMulti | Widget::StringList => {
+                let list = list_of(base, key);
+                if list.is_empty() { "none".to_owned() } else { list.join(", ") }
+            }
+            Widget::Text | Widget::Textarea => {
+                let text = text_of(base, key);
+                if text.is_empty() { "empty".to_owned() } else { text.replace('\n', " ") }
+            }
+        };
+        Some(text.into())
+    }
 }
 
+/// One field: label row, control, inline errors, hint and the baseline line.
 struct FieldSpec {
-    key: SharedString,
+    key: String,
     label: SharedString,
+    required: bool,
+    /// Right side of the label row: a counter or a short note.
+    aside: Option<SharedString>,
+    /// The aside turns red (over a limit).
+    aside_over: bool,
     hint: Option<AnyElement>,
     errors: Vec<String>,
-    mode: ErrorMode,
     /// Clicking the label focuses this input.
     label_target: Option<FocusHandle>,
+    changed: bool,
+    /// Baseline value of a changed field.
+    was: Option<SharedString>,
 }
 
 type BoundsMap = Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>;
@@ -111,7 +117,6 @@ pub struct AddonDeclarationFields {
     tags: HashMap<String, Entity<TagsInput>>,
     /// Last `(disabled, invalid)` pushed into each `TagsInput` (its setters notify, so only call them on change).
     tags_props: HashMap<String, (bool, bool)>,
-    ui: HashMap<SharedString, FieldUi>,
     bounds: BoundsMap,
     _subs: Vec<Subscription>,
 }
@@ -138,7 +143,6 @@ impl AddonDeclarationFields {
             areas: HashMap::new(),
             tags: HashMap::new(),
             tags_props: HashMap::new(),
-            ui: HashMap::new(),
             bounds: Rc::default(),
             _subs: vec![observe, catalog],
         };
@@ -147,7 +151,7 @@ impl AddonDeclarationFields {
         this
     }
 
-    /// Immutable schema fields listed here are disabled with the "can't be changed after publish" hint.
+    /// Immutable schema fields listed here are locked: left out of the form.
     pub fn set_locked_fields(&mut self, locked_fields: Vec<String>, cx: &mut Context<Self>) {
         if self.locked_fields != locked_fields {
             self.locked_fields = locked_fields;
@@ -156,12 +160,12 @@ impl AddonDeclarationFields {
         }
     }
 
-    /// The scroll container holding this view (needed by [`Self::scroll_to_field`]).
+    /// The scroll container holding this view (needed by [`Self::scroll_to_field`] and [`Self::scroll_to_section`]).
     pub fn set_scroll_handle(&mut self, handle: ScrollHandle) {
         self.scroll = Some(handle);
     }
 
-    /// Scrolls the field with this key (`addon-<key>`) to the centre of the scroll container unless fully visible.
+    /// Scrolls the field with this key to the center of the scroll container unless fully visible.
     pub fn scroll_to_field(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(handle) = &self.scroll else { return };
         let Some(target) = self.bounds.borrow().get(key).copied() else { return };
@@ -172,6 +176,19 @@ impl AddonDeclarationFields {
         let mut offset = handle.offset();
         let max = handle.max_offset();
         offset.y = (offset.y + viewport.center().y - target.center().y).clamp(-max.y, px(0.0));
+        handle.set_offset(offset);
+        cx.notify();
+        window.refresh();
+    }
+
+    /// Scrolls so the heading of this section sits at the top of the scroll container.
+    pub fn scroll_to_section(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(handle) = &self.scroll else { return };
+        let Some(target) = self.bounds.borrow().get(&section_probe_key(title)).copied() else { return };
+        let viewport = handle.bounds();
+        let mut offset = handle.offset();
+        let max = handle.max_offset();
+        offset.y = (offset.y + viewport.top() - target.top() + px(18.0)).clamp(-max.y, px(0.0));
         handle.set_offset(offset);
         cx.notify();
         window.refresh();
@@ -194,9 +211,14 @@ impl AddonDeclarationFields {
             let initial = text_of(&self.form.read(cx).form.values, &key);
             match field.key.as_str() {
                 "dependencies" => {}
-                "repo" | "kofi" => {
-                    self.create_input(&key, false, if key == "repo" { "user/repo" } else { "" }, initial, window, cx)
-                }
+                "repo" | "kofi" => self.create_input(
+                    &key,
+                    false,
+                    if key == "repo" { "user/repo" } else { "username" },
+                    initial,
+                    window,
+                    cx,
+                ),
                 "branch" if has_repo => self.create_input(&key, false, "main", initial, window, cx),
                 _ => match field.widget {
                     Widget::Text => self.create_input(&key, false, "", initial, window, cx),
@@ -319,7 +341,7 @@ impl AddonDeclarationFields {
         let Some(schema) = schema else { return };
         for field in &schema.fields {
             let Some(entity) = self.tags.get(&field.key).cloned() else { continue };
-            let props = (busy || self.is_locked(field), has_error(&errors, &field.key));
+            let props = (busy || self.is_locked(field), errors.get(&field.key).is_some_and(|e| !e.is_empty()));
             let last = self.tags_props.get(&field.key).copied();
             if last.map(|l| l.0) != Some(props.0) {
                 entity.update(cx, |t, cx| t.set_disabled(props.0, cx));
@@ -335,35 +357,12 @@ impl AddonDeclarationFields {
     // Shared chrome
     // -----------------------------------------------------------------------------------------------------------------
 
-    fn ensure_ui(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ui.contains_key(key) {
-            return;
-        }
-        let focus = cx.focus_handle();
-        let focus_in = cx.on_focus_in(&focus, window, |_, _, cx| cx.notify());
-        let focus_out = cx.on_focus_out(&focus, window, |_, _, _, cx| cx.notify());
-        self.ui.insert(
-            key.clone(),
-            FieldUi {
-                focus,
-                anchor: Rc::default(),
-                measured: Rc::default(),
-                hovered: false,
-                _subs: [focus_in, focus_out],
-            },
-        );
-    }
-
-    /// Records the bounds of its (relative) parent every frame: the `addon-<key>` element for `scroll_to_field` and
-    /// optionally the popover anchor.
-    fn probe(&self, key: SharedString, anchor: Option<Rc<Cell<Bounds<Pixels>>>>) -> AnyElement {
+    /// Records the bounds of its (relative) parent every frame, for `scroll_to_field` / `scroll_to_section`.
+    fn probe(&self, key: SharedString) -> AnyElement {
         let map = self.bounds.clone();
         canvas(
             move |bounds, _, _| {
                 map.borrow_mut().insert(key, bounds);
-                if let Some(anchor) = anchor {
-                    anchor.set(bounds);
-                }
             },
             |_, _, _, _| {},
         )
@@ -372,80 +371,95 @@ impl AddonDeclarationFields {
         .into_any_element()
     }
 
-    /// A control that is not wrapped in a [`Field`](Self::field) but is a scroll target.
-    fn tracked(&self, key: &str, control: impl IntoElement) -> AnyElement {
-        div().relative().child(control).child(self.probe(SharedString::from(key.to_owned()), None)).into_any_element()
+    /// A field's spec with the shared parts filled in from the snapshot.
+    fn spec(&self, field: &SchemaField, snap: &Snapshot, label_target: Option<FocusHandle>) -> FieldSpec {
+        let key = field.key.as_str();
+        FieldSpec {
+            key: field.key.clone(),
+            label: field.label.clone().into(),
+            required: field.required,
+            aside: None,
+            aside_over: false,
+            hint: field.hint.clone().map(|h| h.into_any_element()),
+            errors: snap.errs(key),
+            label_target,
+            changed: snap.changed(key),
+            was: snap.was(key, field.widget),
+        }
     }
 
-    /// The field wrapper: label (+ alert icon in label mode), control, hint, error popover.
-    fn field(
-        &mut self,
-        spec: FieldSpec,
-        control: AnyElement,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The field wrapper: label row, control, errors, hint, baseline line, and the edited / error bar.
+    fn field(&self, spec: FieldSpec, control: AnyElement, snap: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
-        self.ensure_ui(&spec.key, window, cx);
-        let (focus, anchor, measured, hovered) = {
-            let ui = &self.ui[&spec.key];
-            (ui.focus.clone(), ui.anchor.clone(), ui.measured.clone(), ui.hovered)
-        };
-        let has_error = !spec.errors.is_empty();
-        let label_mode = spec.mode == ErrorMode::Label;
-        let active = if label_mode { hovered } else { focus.contains_focused(window, cx) };
-        let popover = (has_error && active).then(|| error_popover(&t, &spec.errors, anchor.get(), measured));
+        let FieldSpec { key, label, required, aside, aside_over, hint, errors, label_target, changed, was } = spec;
+        let invalid = !errors.is_empty();
+        let bar = if invalid { Some(t.destructive) } else { changed.then_some(t.primary) };
+        let base_label = snap.baseline.as_ref().map_or("Live", |b| b.label);
 
-        let key = spec.key.clone();
-        let label = div()
+        let label_el = div()
             .id(SharedString::from(format!("label-{key}")))
-            .child(Label::new(spec.label))
-            .when_some(spec.label_target, |d, handle| d.on_click(move |_, window, cx| window.focus(&handle, cx)));
-
-        let mut alert = None;
-        let mut focus_popover = None;
-        if label_mode {
-            if has_error {
-                let hover_key = key.clone();
-                alert = Some(
+            .test_support()
+            .text_px_tw(12.5)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(alpha(t.foreground, 0.92))
+            .child(label)
+            .when_some(label_target, |d, handle| {
+                d.cursor_pointer().on_click(move |_, window, cx| window.focus(&handle, cx))
+            });
+        let label_row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(label_el)
+            .when(required, |d| d.child(div().text_px_tw(12.5).text_color(alpha(t.primary, 0.75)).child("*")))
+            .when(changed, |d| d.child(edited_badge(&t)))
+            .when_some(aside, |d, aside| {
+                d.child(
                     div()
-                        .id(SharedString::from(format!("alert-{key}")))
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_color(t.destructive)
-                        .child(Icon::new(icons::CIRCLE_ALERT).size(px(14.0)))
-                        .child(self.probe(SharedString::from(format!("alert-{key}")), Some(anchor.clone())))
-                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            if let Some(ui) = this.ui.get_mut(&hover_key)
-                                && ui.hovered != *hovered
-                            {
-                                ui.hovered = *hovered;
-                                cx.notify();
-                            }
-                        }))
-                        .children(popover),
-                );
-            }
-        } else {
-            focus_popover = popover;
-        }
+                        .ml_auto()
+                        .flex_none()
+                        .text_px_tw(11.5)
+                        .text_color(if aside_over { t.destructive } else { t.muted_foreground })
+                        .child(aside),
+                )
+            });
 
-        let wrapper = div()
-            .relative()
-            .when(!label_mode, |d| d.track_focus(&focus))
-            .child(control)
-            .child(self.probe(key.clone(), (!label_mode).then(|| anchor.clone())))
-            .children(focus_popover);
+        let form = self.form.clone();
+        let revert_key = key.clone();
+        let revert_id = key.clone();
+        let was_line = was.map(|value| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_w_0()
+                .text_px_tw(11.5)
+                .text_color(t.muted_foreground)
+                .child(div().flex_none().child(format!("{base_label}:")))
+                .child(div().min_w_0().flex_shrink(1.0).truncate().text_color(alpha(t.foreground, 0.6)).child(value))
+                .child(revert_link(&revert_id, snap.busy, &t, move |_, cx| {
+                    form.update(cx, |f, cx| f.revert(&revert_key, cx));
+                }))
+        });
 
         div()
+            .id(SharedString::from(format!("field-{key}")))
+            .relative()
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .child(div().flex().items_center().gap(px(6.0)).child(label).children(alert))
-            .child(wrapper)
-            .children(spec.hint.map(|hint| div().text_xs_tw().text_color(t.muted_foreground).child(hint)))
+            .min_w_0()
+            .when_some(bar, |d, color| {
+                d.child(
+                    div().absolute().left(px(-12.0)).top(px(2.0)).bottom(px(2.0)).w(px(2.0)).rounded_full().bg(color),
+                )
+            })
+            .child(label_row)
+            .child(div().relative().min_w_0().child(control).child(self.probe(key.clone().into())))
+            .children(errors.into_iter().map(|message| error_line(message, &t)))
+            .children(hint.map(|hint| div().text_px_tw(11.5).text_color(t.muted_foreground).child(hint)))
+            .children(was_line)
             .into_any_element()
     }
 
@@ -463,115 +477,36 @@ impl AddonDeclarationFields {
     ) -> AnyElement {
         match field.key.as_str() {
             "repo" => self.repo_row(field, branch, snap, window, cx),
-            "dependencies" => self.dependencies_field(field, snap, window, cx),
-            "kofi" => self.kofi_field(field, snap, window, cx),
-            _ => self.generic_field(field, snap, window, cx),
+            "dependencies" => self.dependencies_field(field, snap, cx),
+            "kofi" => self.kofi_field(field, snap, cx),
+            _ => self.generic_field(field, snap, cx),
         }
     }
 
-    fn generic_field(
-        &mut self,
-        field: &SchemaField,
-        snap: &Snapshot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = cx.tokens();
+    fn generic_field(&mut self, field: &SchemaField, snap: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
         let key = field.key.as_str();
-        let errors = snap.errs(key);
-        let invalid = !errors.is_empty();
-        let locked = self.is_locked(field);
-        let disabled = snap.busy || locked;
-        let hint =
-            if locked { Some(format!("{} can't be changed after publish.", field.label)) } else { field.hint.clone() };
-        let spec = |mode, label_target| FieldSpec {
-            key: field.key.clone().into(),
-            label: field.label.clone().into(),
-            hint: hint.clone().map(|h| h.into_any_element()),
-            errors: errors.clone(),
-            mode,
-            label_target,
-        };
+        let invalid = !snap.errs(key).is_empty();
+        let disabled = snap.busy || self.is_locked(field);
 
         match field.widget {
-            Widget::Checkbox => {
-                let form = self.form.clone();
-                let key_owned = field.key.clone();
-                let label = div()
-                    .text_sm_tw()
-                    .line_height(px(14.0))
-                    .when(!disabled, |d| d.cursor_pointer())
-                    .when(disabled, |d| d.opacity(0.5))
-                    .child(field.label.clone());
-                let checkbox = Checkbox::new(SharedString::from(format!("addon-{key}")))
-                    .checked(bool_of(&snap.values, key))
-                    .disabled(disabled)
-                    .invalid(invalid)
-                    .on_change(move |checked, _, cx| {
-                        form.update(cx, |f, cx| f.set_value(&key_owned, WireValue::Bool(*checked), cx))
-                    })
-                    .child(label);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(self.tracked(key, div().flex().child(checkbox)))
-                    .children(hint.map(|h| div().text_xs_tw().text_color(t.muted_foreground).child(h)))
-                    .children(
-                        errors.into_iter().map(|m| {
-                            div().text_xs_tw().font_weight(FontWeight::MEDIUM).text_color(t.destructive).child(m)
-                        }),
-                    )
-                    .into_any_element()
-            }
-            Widget::EnumMulti => {
-                let selected = list_of(&snap.values, key);
-                let max = field.max_items.filter(|&m| m > 0);
-                let chips = field.enum_values.iter().cloned().enumerate().map(|(ix, option)| {
-                    let on = selected.contains(&option);
-                    let off = disabled || (!on && max.is_some_and(|m| selected.len() >= m));
-                    let (form, key_owned, opt) = (self.form.clone(), field.key.clone(), option.clone());
-                    let mut toggle = Toggle::new(SharedString::from(format!("enum-{key}-{ix}")))
-                        .size(ToggleSize::Sm)
-                        .variant(ToggleVariant::Outline)
-                        .pressed(on)
-                        .disabled(off)
-                        .px(px(10.0))
-                        .on_pressed_change(move |pressed, _, cx| {
-                            let opt = opt.clone();
-                            form.update(cx, |f, cx| {
-                                f.update_value(
-                                    &key_owned,
-                                    move |prev| {
-                                        let mut list = match prev {
-                                            Some(WireValue::List(l)) => l.clone(),
-                                            _ => Vec::new(),
-                                        };
-                                        if pressed {
-                                            if !(list.contains(&opt) || max.is_some_and(|m| list.len() >= m)) {
-                                                list.push(opt);
-                                            }
-                                        } else {
-                                            list.retain(|item| *item != opt);
-                                        }
-                                        WireValue::List(list)
-                                    },
-                                    cx,
-                                )
-                            });
-                        })
-                        .label(option);
-                    if on {
-                        toggle = toggle.bg(t.primary).text_color(t.primary_foreground);
-                    }
-                    toggle
-                });
-                let group = div().flex().flex_wrap().gap(px(6.0)).children(chips);
-                self.field(spec(ErrorMode::Label, None), group.into_any_element(), window, cx)
-            }
+            Widget::Checkbox => self.switch_field(field, snap, disabled, cx),
+            Widget::EnumMulti => self.chips_field(field, snap, disabled, cx),
             Widget::StringList => {
                 let Some(tags) = self.tags.get(key).cloned() else { return div().into_any_element() };
-                self.field(spec(ErrorMode::Focus, None), tags.into_any_element(), window, cx)
+                let mut spec = self.spec(field, snap, None);
+                if let Some(max) = field.joined_max_length {
+                    let sep = field.joined_separator.as_deref().unwrap_or(" ");
+                    let joined = list_of(&snap.values, key).join(sep);
+                    // Counted the way the server checks it, shown without a unit: players think in characters, and
+                    // for the ASCII keywords are written in, bytes and characters are the same.
+                    let used = match field.length_unit {
+                        Some(LengthUnit::Bytes) => joined.len(),
+                        _ => joined.chars().count(),
+                    };
+                    spec.aside = Some(format!("{used} / {max}").into());
+                    spec.aside_over = used > max;
+                }
+                self.field(spec, tags.into_any_element(), snap, cx)
             }
             Widget::Text | Widget::Textarea => {
                 let control_state = if field.widget == Widget::Textarea {
@@ -590,9 +525,196 @@ impl AddonDeclarationFields {
                     })
                 };
                 let Some((handle, control)) = control_state else { return div().into_any_element() };
-                self.field(spec(ErrorMode::Focus, Some(handle)), control, window, cx)
+                let mut spec = self.spec(field, snap, Some(handle));
+                let chars = text_of(&snap.values, key).chars().count();
+                spec.aside = match (key, field.widget, field.max_length) {
+                    ("alias", ..) => Some("Shown to players".into()),
+                    (_, _, _) if field.immutable => Some("Locked after publish".into()),
+                    (_, Widget::Textarea, Some(max)) => {
+                        spec.aside_over = chars > max;
+                        Some(format!("{chars} / {max}").into())
+                    }
+                    (_, Widget::Textarea, None) => Some(format!("{chars} chars").into()),
+                    _ => None,
+                };
+                self.field(spec, control, snap, cx)
             }
         }
+    }
+
+    /// Multi-choice field as chips. Against a baseline, added chips get a `+` and removed ones stay as struck-through
+    /// dashed chips. While Library is checked without its tag, the Library chip is dashed gold.
+    fn chips_field(
+        &mut self,
+        field: &SchemaField,
+        snap: &Snapshot,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let key = field.key.as_str();
+        let selected = list_of(&snap.values, key);
+        let base = snap.baseline.as_ref().map(|b| list_of(&b.form.values, key));
+        let max = field.max_items.filter(|&m| m > 0);
+        let full = max.is_some_and(|m| selected.len() >= m);
+        let wants_library = matches!(snap.library_tag, LibraryTag::Missing { .. });
+
+        let chips = field.enum_values.iter().cloned().enumerate().map(|(ix, option)| {
+            let on = selected.contains(&option);
+            let in_base = base.as_ref().is_some_and(|b| b.contains(&option));
+            let added = on && base.is_some() && !in_base;
+            let removed = !on && in_base;
+            let wanted = !on && wants_library && option == LIBRARY_TAG;
+            let blocked = disabled || (!on && full);
+            let (fg, bg, border) = if on {
+                (t.primary, alpha(t.primary, 0.14), alpha(t.primary, 0.5))
+            } else if wanted {
+                (alpha(t.primary, 0.9), transparent_black(), alpha(t.primary, 0.6))
+            } else if removed {
+                (t.muted_foreground, transparent_black(), alpha(t.muted_foreground, 0.45))
+            } else {
+                (alpha(t.foreground, 0.78), alpha(t.foreground, 0.03), t.border)
+            };
+            let hover_border = alpha(t.foreground, 0.3);
+            let (form, key_owned, opt) = (self.form.clone(), field.key.clone(), option.clone());
+            div()
+                .id(SharedString::from(format!("enum-{key}-{ix}")))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(3.0))
+                .h(px(26.0))
+                .px(px(10.0))
+                .rounded_full()
+                .border_1()
+                .border_color(border)
+                .when(wanted || removed, |d| d.border_dashed())
+                .bg(bg)
+                .text_xs_tw()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .when(removed, |d| d.line_through())
+                .when(blocked && !on, |d| d.opacity(if wanted { 0.85 } else { 0.4 }))
+                .when(!blocked, |d| {
+                    d.cursor_pointer().hover(move |s| s.border_color(hover_border)).on_click(move |_, _, cx| {
+                        let opt = opt.clone();
+                        form.update(cx, |f, cx| {
+                            f.update_value(
+                                &key_owned,
+                                move |prev| {
+                                    let mut list = match prev {
+                                        Some(WireValue::List(l)) => l.clone(),
+                                        _ => Vec::new(),
+                                    };
+                                    if list.contains(&opt) {
+                                        list.retain(|item| *item != opt);
+                                    } else if max.is_none_or(|m| list.len() < m) {
+                                        list.push(opt);
+                                    }
+                                    WireValue::List(list)
+                                },
+                                cx,
+                            )
+                        });
+                    })
+                })
+                .when(added, |d| d.child("+"))
+                .child(option)
+                .test_support()
+        });
+        let mut spec = self.spec(field, snap, None);
+        spec.aside = max.map(|m| format!("{} of {m}", selected.len()).into());
+        let group = div().flex().flex_wrap().gap(px(6.0)).children(chips);
+        self.field(spec, group.into_any_element(), snap, cx)
+    }
+
+    /// Checkbox field as a switch card. The Library checkbox also picks or drops the Library tag, and says so when the
+    /// tags are full.
+    fn switch_field(
+        &mut self,
+        field: &SchemaField,
+        snap: &Snapshot,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let key = field.key.clone();
+        let on = bool_of(&snap.values, &key);
+        let toggle = {
+            let (form, key) = (self.form.clone(), key.clone());
+            move |checked: bool, cx: &mut gpui_kit::App| {
+                form.update(cx, |f, cx| {
+                    if key == LIBRARY_KEY {
+                        f.set_library(checked, cx);
+                    } else {
+                        f.set_value(&key, WireValue::Bool(checked), cx);
+                    }
+                })
+            }
+        };
+        let toggle_switch = toggle.clone();
+        let title = if key == LIBRARY_KEY { "This addon is a library".to_owned() } else { field.label.clone() };
+        let card = div()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .rounded(radius::LG)
+            .border_1()
+            .border_color(t.border)
+            .bg(alpha(t.card, 0.4))
+            .px(px(12.0))
+            .py(px(10.0))
+            .when(disabled, |d| d.opacity(0.6))
+            .child(
+                Switch::new(SharedString::from(format!("addon-{key}")))
+                    .checked(on)
+                    .disabled(disabled)
+                    .on_change(move |checked, _, cx| toggle_switch(*checked, cx)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("addon-{key}-text")))
+                    .min_w_0()
+                    .flex_1()
+                    .when(!disabled, |d| d.cursor_pointer().on_click(move |_, _, cx| toggle(!on, cx)))
+                    .child(div().text_px_tw(12.5).font_weight(FontWeight::MEDIUM).child(title))
+                    .children(
+                        field
+                            .hint
+                            .clone()
+                            .map(|h| div().mt(px(1.0)).text_px_tw(11.5).text_color(t.muted_foreground).child(h)),
+                    )
+                    .test_support(),
+            );
+
+        let note = (key == LIBRARY_KEY).then(|| match snap.library_tag {
+            // With the tags full, the dashed Library chip is enough.
+            LibraryTag::Fine | LibraryTag::Missing { room: false, .. } => None,
+            LibraryTag::Missing { room: true, .. } => {
+                let form = self.form.clone();
+                let primary = t.primary;
+                Some(
+                    library_note(&t)
+                        .child(div().min_w_0().child(format!("The {LIBRARY_TAG} tag isn't selected.")))
+                        .child(
+                            div()
+                                .id("add-library-tag")
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .hover(move |s| s.text_color(primary).underline())
+                                .on_click(move |_, _, cx| form.update(cx, |f, cx| f.add_library_tag(cx)))
+                                .child(format!("Add {LIBRARY_TAG} tag"))
+                                .test_support(),
+                        )
+                        .into_any_element(),
+                )
+            }
+        });
+
+        let mut spec = self.spec(field, snap, None);
+        spec.hint = note.flatten();
+        self.field(spec, card.into_any_element(), snap, cx)
     }
 
     fn repo_row(
@@ -604,15 +726,14 @@ impl AddonDeclarationFields {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.tokens();
-        let repo_errors = snap.errs("repo");
-        let invalid = !repo_errors.is_empty();
         let mut repo_field = div().flex_1().min_w_0();
         if let Some(state) = self.inputs.get("repo").cloned() {
+            let invalid = !snap.errs("repo").is_empty();
             let focused = state.focus_handle(cx).is_focused(window);
-            let (border, shadows) = match (invalid, focused && !snap.busy) {
-                (true, _) => (t.destructive, shadow_xs()),
-                (false, true) => (t.ring, shadow_xs()),
-                (false, false) => (t.input, shadow_xs()),
+            let border = match (invalid, focused && !snap.busy) {
+                (true, _) => t.destructive,
+                (false, true) => t.ring,
+                (false, false) => t.input,
             };
             let container = div()
                 .flex()
@@ -622,21 +743,8 @@ impl AddonDeclarationFields {
                 .border_1()
                 .border_color(border)
                 .bg(alpha(t.input, 0.3))
-                .shadow(shadows)
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(6.0))
-                        .border_r_1()
-                        .border_color(t.input)
-                        .px(px(10.0))
-                        .text_sm_tw()
-                        .text_color(t.muted_foreground)
-                        .child(Icon::new(icons::GITHUB).size(px(14.0)))
-                        .child("github.com/"),
-                )
+                .shadow(shadow_xs())
+                .child(prefix_cell(Some(icons::GITHUB), "github.com/", &t))
                 .child(
                     Input::new(&state)
                         .disabled(snap.busy)
@@ -649,88 +757,64 @@ impl AddonDeclarationFields {
                         .bg(transparent_black())
                         .shadow(Vec::new()),
                 );
-            let spec = FieldSpec {
-                key: "repo".into(),
-                label: field.label.clone().into(),
-                hint: field.hint.clone().map(|h| h.into_any_element()),
-                errors: repo_errors,
-                mode: ErrorMode::Focus,
-                label_target: Some(state.focus_handle(cx)),
-            };
-            repo_field = repo_field.child(self.field(spec, container.into_any_element(), window, cx));
+            let spec = self.spec(field, snap, Some(state.focus_handle(cx)));
+            repo_field = repo_field.child(self.field(spec, container.into_any_element(), snap, cx));
         }
         let mut branch_cell = div().w(px(160.0)).flex_none();
         if let (Some(branch), Some(state)) = (branch, self.inputs.get("branch").cloned()) {
-            let errors = snap.errs("branch");
-            let invalid = !errors.is_empty();
-            let spec = FieldSpec {
-                key: "branch".into(),
-                label: branch.label.clone().into(),
-                hint: None,
-                errors,
-                mode: ErrorMode::Focus,
-                label_target: Some(state.focus_handle(cx)),
-            };
-            let control = Input::new(&state).disabled(snap.busy).invalid(invalid).into_any_element();
-            branch_cell = branch_cell.child(self.field(spec, control, window, cx));
+            let invalid = !snap.errs("branch").is_empty();
+            let mut spec = self.spec(branch, snap, Some(state.focus_handle(cx)));
+            spec.hint = None;
+            let control = Input::new(&state)
+                .prefix_icon(icons::GIT_BRANCH)
+                .pl(px(32.0))
+                .disabled(snap.busy)
+                .invalid(invalid)
+                .into_any_element();
+            branch_cell = branch_cell.child(self.field(spec, control, snap, cx));
         }
-        div().flex().gap(px(16.0)).child(repo_field).child(branch_cell).into_any_element()
+        div().flex().gap(px(12.0)).child(repo_field).child(branch_cell).into_any_element()
     }
 
-    fn kofi_field(
-        &mut self,
-        field: &SchemaField,
-        snap: &Snapshot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn kofi_field(&mut self, field: &SchemaField, snap: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let Some(state) = self.inputs.get("kofi").cloned() else { return div().into_any_element() };
-        let errors = snap.errs("kofi");
-        let invalid = !errors.is_empty();
+        let invalid = !snap.errs("kofi").is_empty();
         let kofi = text_of(&snap.values, "kofi");
         let kofi = kofi.trim();
-        let (link_text, url) = if kofi.is_empty() {
-            ("ko-fi.com".to_owned(), "https://ko-fi.com".to_owned())
+        let hint = if kofi.is_empty() {
+            div().child("Optional. Adds a support link to your listing.").into_any_element()
         } else {
-            (format!("ko-fi.com/{kofi}"), format!("https://ko-fi.com/{kofi}"))
+            let url = format!("https://ko-fi.com/{kofi}");
+            let primary = t.primary;
+            div()
+                .flex()
+                .flex_wrap()
+                .child("Players can support you at")
+                .child(div().w(px(3.0)))
+                .child(
+                    div()
+                        .id("kofi-link")
+                        .cursor_pointer()
+                        .text_color(primary)
+                        .hover(move |s| s.text_color(primary).underline())
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .child(format!("ko-fi.com/{kofi}")),
+                )
+                .child(".")
+                .into_any_element()
         };
-        let primary = t.primary;
-        let hint = div()
-            .flex()
-            .flex_wrap()
-            .child("Players can support you at")
-            .child(div().w(px(3.0)))
-            .child(
-                div()
-                    .id("kofi-link")
-                    .cursor_pointer()
-                    .text_color(primary)
-                    .hover(move |s| s.text_color(primary).underline())
-                    .on_click(move |_, _, cx| cx.open_url(&url))
-                    .child(link_text),
-            )
-            .child(".")
+        let mut spec = self.spec(field, snap, Some(state.focus_handle(cx)));
+        spec.hint = Some(hint);
+        let control = Input::new(&state)
+            .prefix(div().text_sm_tw().text_color(t.muted_foreground).child("ko-fi.com/"))
+            .disabled(snap.busy)
+            .invalid(invalid)
             .into_any_element();
-        let spec = FieldSpec {
-            key: "kofi".into(),
-            label: format!("{} username", field.label).into(),
-            hint: Some(hint),
-            errors,
-            mode: ErrorMode::Focus,
-            label_target: Some(state.focus_handle(cx)),
-        };
-        let control = Input::new(&state).disabled(snap.busy).invalid(invalid).into_any_element();
-        self.field(spec, control, window, cx)
+        self.field(spec, control, snap, cx)
     }
 
-    fn dependencies_field(
-        &mut self,
-        field: &SchemaField,
-        snap: &Snapshot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn dependencies_field(&mut self, field: &SchemaField, snap: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
         let errors = snap.errs("dependencies");
         let selected: Vec<SharedString> = list_of(&snap.values, "dependencies").into_iter().map(Into::into).collect();
         let (form, busy) = (self.form.clone(), snap.busy);
@@ -762,104 +846,231 @@ impl AddonDeclarationFields {
                 CommandItem::new(name.clone(), m.alias.as_str()).keywords(name)
             })),
         };
-        let spec = FieldSpec {
-            key: "dependencies".into(),
-            label: field.label.clone().into(),
-            hint: field.hint.clone().map(|h| h.into_any_element()),
-            errors,
-            mode: ErrorMode::Focus,
-            label_target: None,
-        };
-        self.field(spec, combobox.into_any_element(), window, cx)
+        let spec = self.spec(field, snap, None);
+        self.field(spec, combobox.into_any_element(), snap, cx)
     }
 
-    fn icon_row(&mut self, snap: &Snapshot, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The 84 px icon tile: the icon or an `Add icon` drop target. Clicking opens the icon picker.
+    fn icon_tile(&mut self, snap: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
-        let preview = match snap.icon_url.as_deref().filter(|u| !u.is_empty()) {
+        let url = snap.icon_url.as_deref().filter(|u| !u.is_empty()).map(str::to_owned);
+        let has_icon = url.is_some();
+        let errors = snap.errs("icon");
+        let invalid = !errors.is_empty();
+        let changed = snap.changed("icon");
+        let content = match url {
             Some(url) => {
-                let (image, shown) = icon_img(SharedString::from(url.to_owned()), cx);
+                let (image, shown) = icon_img(SharedString::from(url), cx);
+                // Content masks clip square, so the image carries the tile's inner corner radius itself.
                 div()
-                    .relative()
-                    .flex_none()
-                    .size(px(48.0))
-                    .rounded(radius::MD)
-                    .border_1()
-                    .border_color(t.border)
+                    .size_full()
                     .overflow_hidden()
-                    .child(image.size(px(46.0)).object_fit(ObjectFit::Cover))
+                    .rounded(radius::XL - px(1.0))
+                    .child(image.size(px(82.0)).rounded(radius::XL - px(1.0)).object_fit(ObjectFit::Cover))
                     .children(shown)
                     .into_any_element()
             }
             None => div()
                 .flex()
-                .flex_none()
+                .flex_col()
                 .items_center()
                 .justify_center()
-                .size(px(48.0))
-                .rounded(radius::MD)
-                .border_1()
-                .border_color(t.border)
-                .bg(t.card)
+                .gap(px(4.0))
+                .size_full()
                 .text_color(t.muted_foreground)
-                .child(Icon::new(icons::IMAGE).size(px(20.0)))
+                .child(Icon::new(icons::IMAGE_PLUS).size(px(20.0)))
+                .child(div().text_px_tw(10.5).child("Add icon"))
                 .into_any_element(),
         };
-        let (form, current) = (self.form.clone(), snap.icon_url.clone());
-        let change = Button::new("addon-icon-change")
-            .variant(ButtonVariant::Outline)
-            .size(ButtonSize::Sm)
-            .label("Change icon")
-            .disabled(snap.busy)
-            .on_click(move |_, window, cx| {
-                let form = form.clone();
-                icon_picker::open(window, cx, current.clone(), move |change, _window, cx| {
-                    form.update(cx, |f, cx| match change {
-                        IconChange::Removed => f.set_icon(Some(String::new()), None, cx),
-                        IconChange::Uploaded { asset_id, url } => f.set_icon(Some(asset_id), Some(url), cx),
-                    })
-                });
-            });
-        let spec = FieldSpec {
-            key: "icon".into(),
-            label: "Icon".into(),
-            hint: Some("PNG only · 1:1 · min 50×50 · max 3 MB".into_any_element()),
-            errors: snap.errs("icon"),
-            mode: ErrorMode::Label,
-            label_target: None,
+        let (form, current, busy) = (self.form.clone(), snap.icon_url.clone(), snap.busy);
+        let border = if invalid {
+            t.destructive
+        } else if changed {
+            alpha(t.primary, 0.7)
+        } else if has_icon {
+            t.border
+        } else {
+            alpha(t.muted_foreground, 0.4)
         };
-        let control = div().flex().items_center().gap(px(12.0)).child(preview).child(change).into_any_element();
-        self.field(spec, control, window, cx)
+        let hover_border = alpha(t.primary, 0.6);
+        let tile = div()
+            .id("addon-icon-change")
+            .relative()
+            .size(px(84.0))
+            .rounded(radius::XL)
+            .border_1()
+            .border_color(border)
+            .when(!has_icon, |d| d.border_dashed())
+            .bg(alpha(t.card, 0.5))
+            .child(content)
+            .when(has_icon, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right(px(-6.0))
+                        .bottom(px(-6.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(24.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.popover)
+                        .text_color(t.foreground)
+                        .child(Icon::new(icons::UPLOAD).size(px(12.0))),
+                )
+            })
+            .when(!busy, |d| {
+                d.cursor_pointer().hover(move |s| s.border_color(hover_border)).on_click(move |_, window, cx| {
+                    let form = form.clone();
+                    icon_picker::open(window, cx, current.clone(), move |change, _window, cx| {
+                        form.update(cx, |f, cx| match change {
+                            IconChange::Removed => f.set_icon(Some(String::new()), None, cx),
+                            IconChange::Uploaded { asset_id, url } => f.set_icon(Some(asset_id), Some(url), cx),
+                        })
+                    });
+                })
+            })
+            .test_support();
+        let form = self.form.clone();
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .items_center()
+            .gap(px(6.0))
+            .w(px(84.0))
+            .child(tile)
+            .child(
+                div()
+                    .text_center()
+                    .text_px_tw(10.5)
+                    .line_height(px(14.0))
+                    .text_color(t.muted_foreground)
+                    .child(div().child("PNG · 1:1"))
+                    .child(div().child("50×50 – 3 MB")),
+            )
+            .children(errors.into_iter().map(|m| error_line(m, &t)))
+            .when(changed, |d| {
+                d.child(revert_link("icon", busy, &t, move |_, cx| form.update(cx, |f, cx| f.revert("icon", cx))))
+            })
+            .child(self.probe("icon".into()))
+            .into_any_element()
+    }
+
+    /// Identity: the icon tile beside alias and name (or author when the name is locked), then the other fields.
+    fn identity_rows(
+        &mut self,
+        fields: &[&SchemaField],
+        snap: &Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let beside_second = if fields.iter().any(|f| f.key == "name") { "name" } else { "author" };
+        let beside: Vec<&SchemaField> =
+            ["alias", beside_second].iter().filter_map(|k| fields.iter().copied().find(|f| f.key == *k)).collect();
+        let mut column = Vec::new();
+        for field in &beside {
+            column.push(self.render_field(field, None, snap, window, cx));
+        }
+        let mut rows = vec![
+            div()
+                .flex()
+                .items_start()
+                .gap(px(16.0))
+                .child(self.icon_tile(snap, cx))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(14.0)).children(column))
+                .into_any_element(),
+        ];
+        for field in fields.iter().filter(|f| !beside.iter().any(|b| b.key == f.key)) {
+            rows.push(self.render_field(field, None, snap, window, cx));
+        }
+        rows
     }
 }
 
-/// Error popover above the anchor, aligned to its start and 8 px away, at most 320 px wide. It is pointer-transparent.
-fn error_popover(
-    t: &Tokens,
-    errors: &[String],
-    anchor: Bounds<Pixels>,
-    measured: Rc<Cell<Option<Size<Pixels>>>>,
-) -> AnyElement {
-    let destructive = t.destructive;
-    let body = div()
+/// Bounds key of a section heading.
+fn section_probe_key(title: &str) -> SharedString {
+    format!("section:{title}").into()
+}
+
+fn edited_badge(t: &Tokens) -> impl IntoElement {
+    div()
+        .flex_none()
+        .rounded(radius::SM)
+        .bg(alpha(t.primary, 0.12))
+        .px(px(5.0))
+        .py(px(1.0))
+        .text_px_tw(10.5)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.primary)
+        .child("Edited")
+}
+
+fn error_line(message: String, t: &Tokens) -> impl IntoElement {
+    div()
         .flex()
-        .gap(px(8.0))
-        .max_w(px(320.0))
-        .p(px(12.0))
-        .rounded(radius::MD)
-        .border_1()
-        .border_color(t.border)
-        .bg(t.popover)
-        .text_color(t.popover_foreground)
-        .shadow_md()
-        .child(
-            div().mt(px(2.0)).flex_none().text_color(destructive).child(Icon::new(icons::CIRCLE_ALERT).size(px(14.0))),
-        )
-        .child(div().flex().flex_col().gap(px(4.0)).min_w_0().children(errors.iter().map(|message| {
-            div().text_xs_tw().font_weight(FontWeight::MEDIUM).text_color(destructive).child(message.clone())
-        })));
-    Floating::new(anchor, measured, Placement::new(Side::Top, Align::Start, 8.0, 0.0), body)
-        .occlude(false)
-        .into_any_element()
+        .items_start()
+        .gap(px(5.0))
+        .text_px_tw(11.5)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.destructive)
+        .child(Icon::new(icons::CIRCLE_ALERT).size(px(12.0)).mt(px(2.0)).flex_none())
+        .child(div().min_w_0().child(message))
+}
+
+fn revert_link(
+    key: &str,
+    busy: bool,
+    t: &Tokens,
+    on_click: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
+) -> impl IntoElement {
+    let primary = t.primary;
+    div()
+        .id(SharedString::from(format!("revert-{key}")))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.0))
+        .text_px_tw(11.5)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(alpha(primary, 0.9))
+        .when(busy, |d| d.opacity(0.5))
+        .when(!busy, |d| {
+            d.cursor_pointer()
+                .hover(move |s| s.text_color(primary).underline())
+                .on_click(move |_, window, cx| on_click(window, cx))
+        })
+        .child(Icon::new(icons::UNDO_2).size(px(12.0)))
+        .child("Revert")
+        .test_support()
+}
+
+fn library_note(t: &Tokens) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .text_color(alpha(t.primary, 0.9))
+        .child(Icon::new(icons::INFO).size(px(12.0)).flex_none())
+}
+
+fn prefix_cell(icon: Option<icons::Lucide>, text: &'static str, t: &Tokens) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.0))
+        .border_r_1()
+        .border_color(t.input)
+        .px(px(10.0))
+        .text_sm_tw()
+        .text_color(t.muted_foreground)
+        .children(icon.map(|i| Icon::new(i).size(px(14.0))))
+        .child(text)
 }
 
 impl Render for AddonDeclarationFields {
@@ -874,6 +1085,9 @@ impl Render for AddonDeclarationFields {
                     errors: f.field_errors.clone(),
                     busy: f.busy(),
                     icon_url: f.form.icon_url.clone(),
+                    changed: f.changed_keys(),
+                    baseline: f.baseline().cloned(),
+                    library_tag: f.library_tag(),
                 },
                 f.schema_error.clone(),
             )
@@ -891,7 +1105,7 @@ impl Render for AddonDeclarationFields {
         let branch_field = schema.fields.iter().find(|f| f.key == "branch");
         let mut sections: Vec<(&str, Vec<&SchemaField>)> = Vec::new();
         for field in &schema.fields {
-            if field.key == "branch" && has_repo {
+            if (field.key == "branch" && has_repo) || self.is_locked(field) {
                 continue;
             }
             match sections.iter_mut().find(|(name, _)| *name == field.section) {
@@ -901,42 +1115,34 @@ impl Render for AddonDeclarationFields {
         }
 
         let mut section_els = Vec::new();
-        for (title, fields) in sections {
-            let mut rows: Vec<AnyElement> = Vec::new();
-            let mut i = 0;
-            while i < fields.len() {
-                let field = fields[i];
-                let next = fields.get(i + 1).copied();
-                if let Some(next) = next.filter(|n| field.key != "repo" && field.half && n.half) {
-                    let left = self.render_field(field, branch_field, &snap, window, cx);
-                    let right = self.render_field(next, branch_field, &snap, window, cx);
-                    rows.push(
-                        div()
-                            .flex()
-                            .gap(px(16.0))
-                            .child(div().flex_1().min_w_0().child(left))
-                            .child(div().flex_1().min_w_0().child(right))
-                            .into_any_element(),
-                    );
-                    if field.key == "alias" || next.key == "alias" {
-                        rows.push(self.icon_row(&snap, window, cx));
-                    }
-                    i += 2;
-                    continue;
-                }
-                rows.push(div().child(self.render_field(field, branch_field, &snap, window, cx)).into_any_element());
-                if field.key == "alias" {
-                    rows.push(self.icon_row(&snap, window, cx));
-                }
-                i += 1;
-            }
-            let mut section = Section::new(title.to_owned())
-                .child(div().flex().flex_col().gap(px(16.0)).px(px(16.0)).py(px(16.0)).children(rows));
-            if let Some(description) = section_description(title) {
-                section = section.description(description);
-            }
-            section_els.push(section);
+        for (ix, (title, fields)) in sections.into_iter().enumerate() {
+            let optional = fields.iter().all(|f| !f.required);
+            let rows = if fields.iter().any(|f| f.key == "alias") {
+                self.identity_rows(&fields, &snap, window, cx)
+            } else {
+                fields.iter().map(|field| self.render_field(field, branch_field, &snap, window, cx)).collect()
+            };
+            let heading = div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .font_mono_tw()
+                        .text_px_tw(11.0)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(alpha(t.primary, 0.6))
+                        .child(format!("{:02}", ix + 1)),
+                )
+                .child(div().text_sm_tw().font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
+                .when(optional, |d| {
+                    d.child(div().text_px_tw(11.0).text_color(t.muted_foreground).child("Not required"))
+                })
+                .child(div().flex_1().h(px(1.0)).bg(t.border))
+                .child(self.probe(section_probe_key(title)));
+            section_els.push(div().flex().flex_col().gap(px(14.0)).child(heading).children(rows));
         }
-        div().flex().flex_col().gap(px(32.0)).children(section_els).into_any_element()
+        div().flex().flex_col().gap(px(28.0)).children(section_els).into_any_element()
     }
 }
