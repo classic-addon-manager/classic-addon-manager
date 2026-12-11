@@ -231,9 +231,8 @@ impl Render for DeveloperToolbar {
                     .child("Developer"),
             )
             .when_some(breadcrumb, |d, trail| match trail {
-                Breadcrumb::Leaf(label) => d
-                    .child(div().flex_none().text_color(alpha(t.muted_foreground, 0.45)).child("/"))
-                    .child(
+                Breadcrumb::Leaf(label) => {
+                    d.child(div().flex_none().text_color(alpha(t.muted_foreground, 0.45)).child("/")).child(
                         div()
                             .min_w_0()
                             .flex_shrink(1.0)
@@ -241,7 +240,8 @@ impl Render for DeveloperToolbar {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.muted_foreground)
                             .child(label),
-                    ),
+                    )
+                }
                 Breadcrumb::SubmissionOf { parent, parent_label, leaf } => d
                     .child(div().flex_none().text_color(alpha(t.muted_foreground, 0.45)).child("/"))
                     .child(
@@ -274,11 +274,7 @@ impl Render for DeveloperToolbar {
                     )
                     .child(div().flex_none().text_color(alpha(t.muted_foreground, 0.45)).child("/"))
                     .child(
-                        div()
-                            .flex_none()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.muted_foreground)
-                            .child(leaf),
+                        div().flex_none().font_weight(FontWeight::MEDIUM).text_color(t.muted_foreground).child(leaf),
                     ),
             });
 
@@ -289,24 +285,16 @@ impl Render for DeveloperToolbar {
             .items_center()
             .when(left_inset > 0.0, |d| d.child(div().flex_none().w(px(left_inset))))
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(crumb)
-                    .child(
-                        div()
-                            .no_drag()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .h(px(28.0))
-                            .child(refresh_segment)
-                            .child(new_addon_segment),
-                    ),
+                div().flex().flex_1().min_w_0().items_center().justify_between().gap(px(12.0)).child(crumb).child(
+                    div()
+                        .no_drag()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(px(28.0))
+                        .child(refresh_segment)
+                        .child(new_addon_segment),
+                ),
             )
             .into_any_element()
     }

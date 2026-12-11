@@ -402,12 +402,7 @@ impl Render for DeveloperPage {
 
 impl DeveloperPage {
     /// Master rail on the left (`Needs action` then `Published`), editorial detail canvas on the right.
-    fn workspace(
-        &mut self,
-        data: &OwnedAddonsData,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn workspace(&mut self, data: &OwnedAddonsData, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let Some(selected) = self.resolved_selection(data) else { return div().into_any_element() };
 
@@ -463,9 +458,7 @@ impl DeveloperPage {
             .addons
             .iter()
             .filter(|a| {
-                needle.is_empty()
-                    || a.alias.to_lowercase().contains(&needle)
-                    || a.name.to_lowercase().contains(&needle)
+                needle.is_empty() || a.alias.to_lowercase().contains(&needle) || a.name.to_lowercase().contains(&needle)
             })
             .collect();
 
@@ -516,16 +509,9 @@ impl DeveloperPage {
             .border_r_1()
             .border_color(t.border)
             .bg(alpha(t.card, 0.25))
-            .child(
-                div().flex_none().px(px(10.0)).pt(px(10.0)).pb(px(4.0)).child(
-                    Input::search(&self.filter_input)
-                        .h(px(30.0))
-                        .pl(px(34.0))
-                        .pr(px(10.0))
-                        .text_xs_tw()
-                        .cleanable(true),
-                ),
-            )
+            .child(div().flex_none().px(px(10.0)).pt(px(10.0)).pb(px(4.0)).child(
+                Input::search(&self.filter_input).h(px(30.0)).pl(px(34.0)).pr(px(10.0)).text_xs_tw().cleanable(true),
+            ))
             .child(ScrollArea::new("dev-list-scroll").flex_1().min_h_0().child(groups))
             .child(
                 div()
@@ -735,12 +721,9 @@ fn list_row_addon(addon: &OwnedAddon, selected: &Selection, cx: &Context<Develop
             .child("·")
             .child(div().text_color(tw(Tw::Amber, 400)).child("in review"))
             .into_any_element(),
-        (_, Some(ReviewOutcome::Rejected)) => div()
-            .truncate()
-            .text_xs_tw()
-            .text_color(t.destructive)
-            .child("Changes requested")
-            .into_any_element(),
+        (_, Some(ReviewOutcome::Rejected)) => {
+            div().truncate().text_xs_tw().text_color(t.destructive).child("Changes requested").into_any_element()
+        }
         (false, _) => div().truncate().text_xs_tw().text_color(t.primary).child("Not public yet").into_any_element(),
         (true, _) => div()
             .truncate()
@@ -774,7 +757,8 @@ fn list_row_submission(submission: &OwnedSubmission, selected: &Selection, cx: &
     let t = cx.tokens();
     let is_rejected = submission.status == OwnedSubmissionStatus::Rejected;
     let accent = if is_rejected { t.destructive } else { tw(Tw::Amber, 400) };
-    let (text, color) = if is_rejected { ("Changes requested", t.destructive) } else { ("In review", tw(Tw::Amber, 400)) };
+    let (text, color) =
+        if is_rejected { ("Changes requested", t.destructive) } else { ("In review", tw(Tw::Amber, 400)) };
     let initials = addon_initials(&submission.name).to_uppercase();
     let tile = div()
         .flex()

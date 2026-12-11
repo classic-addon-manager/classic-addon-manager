@@ -31,9 +31,13 @@ impl RenderOnce for StatusChip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.tokens();
         let (icon, fg, bg, border, dashed) = match self.tone {
-            ReviewHistoryTone::Review => {
-                (icons::CLOCK, tw(Tw::Amber, 300), alpha(tw(Tw::Amber, 500), 0.12), alpha(tw(Tw::Amber, 500), 0.35), false)
-            }
+            ReviewHistoryTone::Review => (
+                icons::CLOCK,
+                tw(Tw::Amber, 300),
+                alpha(tw(Tw::Amber, 500), 0.12),
+                alpha(tw(Tw::Amber, 500), 0.35),
+                false,
+            ),
             ReviewHistoryTone::Approved => (
                 icons::CIRCLE_CHECK,
                 tw(Tw::Emerald, 300),
@@ -219,16 +223,10 @@ pub fn declaration_card(
     let mut iter = cells.into_iter();
     while let Some(left) = iter.next() {
         let right = iter.next();
-        rows = rows.child(
-            div()
-                .flex()
-                .gap(px(16.0))
-                .child(meta_cell_el(left, t))
-                .child(match right {
-                    Some(r) => meta_cell_el(r, t),
-                    None => div().flex_1().into_any_element(),
-                }),
-        );
+        rows = rows.child(div().flex().gap(px(16.0)).child(meta_cell_el(left, t)).child(match right {
+            Some(r) => meta_cell_el(r, t),
+            None => div().flex_1().into_any_element(),
+        }));
     }
 
     surface_card(t)

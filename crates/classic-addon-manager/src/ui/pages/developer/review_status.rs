@@ -78,10 +78,7 @@ impl Render for ReviewStatus {
         // Approved reviews collapse into a compact 1-line notice.
         if status == ReviewOutcome::Approved {
             let emerald = tw(Tw::Emerald, 400);
-            let ago = detail
-                .as_ref()
-                .and_then(|d| d.approved_at.as_ref().or(d.created_at.as_ref()))
-                .map(time_ago);
+            let ago = detail.as_ref().and_then(|d| d.approved_at.as_ref().or(d.created_at.as_ref())).map(time_ago);
             let on_activity = self.on_view_activity.clone();
             return div()
                 .flex()
@@ -111,7 +108,9 @@ impl Render for ReviewStatus {
                                 .items_center()
                                 .gap(px(5.0))
                                 .child(div().font_weight(FontWeight::MEDIUM).child("Listing changes approved and live"))
-                                .when_some(ago, |d, a| d.child(div().text_color(t.muted_foreground).child(format!("· {a}")))),
+                                .when_some(ago, |d, a| {
+                                    d.child(div().text_color(t.muted_foreground).child(format!("· {a}")))
+                                }),
                         ),
                 )
                 .child(

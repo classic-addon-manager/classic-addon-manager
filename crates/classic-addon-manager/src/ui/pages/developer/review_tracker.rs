@@ -9,8 +9,7 @@ use cam_ui::{
 };
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    AnyElement, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _,
-    px,
+    AnyElement, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _, px,
 };
 
 use super::{bits::short_date, fmt};
@@ -143,14 +142,11 @@ pub fn review_stepper(detail: Option<&SubmissionDetail>, status: SubmissionStatu
                 SubmissionStatus::Approved => true,
                 SubmissionStatus::Open | SubmissionStatus::Rejected => i == 1,
             };
-            row = row.child(
-                div()
-                    .flex_1()
-                    .h(px(2.0))
-                    .mt(px(11.0))
-                    .rounded_full()
-                    .bg(if line_done { t.primary } else { alpha(t.muted_foreground, 0.28) }),
-            );
+            row = row.child(div().flex_1().h(px(2.0)).mt(px(11.0)).rounded_full().bg(if line_done {
+                t.primary
+            } else {
+                alpha(t.muted_foreground, 0.28)
+            }));
         }
         row = row.child(step_node(step, t));
     }
@@ -167,12 +163,9 @@ fn step_node(step: StepSpec, t: &Tokens) -> Div {
                 t.primary_foreground,
                 Icon::new(icons::CHECK_HEAVY).size(px(10.0)).into_any_element(),
             ),
-            StepState::Current => (
-                alpha(amber, 0.14),
-                amber,
-                amber,
-                div().size(px(7.0)).rounded_full().bg(amber).into_any_element(),
-            ),
+            StepState::Current => {
+                (alpha(amber, 0.14), amber, amber, div().size(px(7.0)).rounded_full().bg(amber).into_any_element())
+            }
             StepState::Failed => (
                 alpha(t.destructive, 0.14),
                 t.destructive,
@@ -381,12 +374,9 @@ pub fn render_declaration_diff(diffs: &[FieldDiff], t: &Tokens) -> Option<Div> {
                         .gap(px(5.0))
                         .children(chips.iter().map(|(label, state)| {
                             let (fg, bg, bd, strike) = match state {
-                                ChipDiff::Unchanged => (
-                                    t.muted_foreground,
-                                    alpha(t.foreground, 0.04),
-                                    alpha(t.border, 0.9),
-                                    false,
-                                ),
+                                ChipDiff::Unchanged => {
+                                    (t.muted_foreground, alpha(t.foreground, 0.04), alpha(t.border, 0.9), false)
+                                }
                                 ChipDiff::Added => (emerald, emerald_bg, emerald_bd, false),
                                 ChipDiff::Removed => (del_fg, del_bg, del_bd, true),
                             };
@@ -485,7 +475,12 @@ pub fn feedback_bubble(message: &SubmissionMessage, revision_tag: Option<i64>, d
                         })
                         .when_some(time, |d, ts| d.child("·").child(ts)),
                 )
-                .child(div().text_sm_tw().text_color(alpha(t.foreground, 0.92)).child(SharedString::from(message.body.clone()))),
+                .child(
+                    div()
+                        .text_sm_tw()
+                        .text_color(alpha(t.foreground, 0.92))
+                        .child(SharedString::from(message.body.clone())),
+                ),
         )
 }
 

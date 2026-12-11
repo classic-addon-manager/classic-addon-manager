@@ -160,20 +160,14 @@ fn version_tags(bars: &[VersionBar], height: f32, t: &Tokens) -> Div {
         .max_band_width(VERSION_BAR_MAX);
     let half_bar = scale.band_width() / 2.0;
     let mut top = 0.0;
-    div()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .items_end()
-        .font_mono_tw()
-        .text_xs_tw()
-        .text_color(t.muted_foreground)
-        .children(bars.iter().enumerate().map(|(i, bar)| {
+    div().flex_none().flex().flex_col().items_end().font_mono_tw().text_xs_tw().text_color(t.muted_foreground).children(
+        bars.iter().enumerate().map(|(i, bar)| {
             let tag_top = scale.tick(&i).unwrap_or(0.0) + half_bar - VERSION_TAG_HEIGHT / 2.0;
             let gap = tag_top - top;
             top = tag_top + VERSION_TAG_HEIGHT;
             div().mt(px(gap)).h(px(VERSION_TAG_HEIGHT)).line_height(px(VERSION_TAG_HEIGHT)).child(bar.tag.clone())
-        }))
+        }),
+    )
 }
 
 pub(super) const LAG_ORDER: [VersionLagBucket; 4] = VersionLagBucket::ALL;
@@ -276,20 +270,15 @@ pub(super) fn version_adoption_card(versions: &AddonVersionStats, t: &Tokens) ->
         return surface_card(t).child(header).child(empty("No subscribers yet.", t));
     }
 
-    let bar = div()
-        .flex()
-        .h(px(9.0))
-        .gap(px(2.0))
-        .overflow_hidden()
-        .rounded_full()
-        .bg(t.muted)
-        .children(LAG_ORDER.iter().filter_map(|&b| {
+    let bar = div().flex().h(px(9.0)).gap(px(2.0)).overflow_hidden().rounded_full().bg(t.muted).children(
+        LAG_ORDER.iter().filter_map(|&b| {
             let count = versions.buckets.count(b);
             (count > 0).then(|| {
                 let frac = (count as f32 / total as f32).clamp(0.02, 1.0);
                 div().h_full().w(relative(frac)).bg(lag_color(b, t))
             })
-        }));
+        }),
+    );
 
     let row_pair = |a: VersionLagBucket, b: VersionLagBucket| {
         let cell = |bucket: VersionLagBucket| {
@@ -381,12 +370,11 @@ fn ratings_card(ratings: &AddonRatingStats, t: &Tokens) -> Div {
         .justify_between()
         .gap(px(8.0))
         .child(div().text_xs_tw().font_weight(FontWeight::SEMIBOLD).child("Community ratings"))
-        .child(
-            div()
-                .text_px_tw(11.0)
-                .text_color(t.muted_foreground)
-                .child(format!("{} vote{}", format_number(total), plural(total))),
-        );
+        .child(div().text_px_tw(11.0).text_color(t.muted_foreground).child(format!(
+            "{} vote{}",
+            format_number(total),
+            plural(total)
+        )));
 
     let card = surface_card(t).child(header);
     if total == 0 {
@@ -466,8 +454,14 @@ fn version_releases_card(versions: &AddonVersionStats, t: &Tokens) -> Div {
         return card.child(empty("No subscribers yet.", t));
     }
 
-    let legend = div().flex().flex_wrap().gap_x(px(12.0)).gap_y(px(4.0)).text_px_tw(11.0).text_color(t.muted_foreground).children(
-        LAG_ORDER.iter().map(|b| {
+    let legend = div()
+        .flex()
+        .flex_wrap()
+        .gap_x(px(12.0))
+        .gap_y(px(4.0))
+        .text_px_tw(11.0)
+        .text_color(t.muted_foreground)
+        .children(LAG_ORDER.iter().map(|b| {
             div()
                 .flex()
                 .items_center()
@@ -475,8 +469,7 @@ fn version_releases_card(versions: &AddonVersionStats, t: &Tokens) -> Div {
                 .child(div().flex_none().size(px(7.0)).rounded(px(2.0)).bg(lag_color(*b, t)))
                 .child(lag_label(*b))
                 .child(div().font_mono_tw().text_color(t.foreground).child(format_number(versions.buckets.count(*b))))
-        }),
-    );
+        }));
 
     let bars: Vec<VersionBar> = versions
         .share
@@ -620,7 +613,12 @@ impl Render for AddonStatistics {
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
-                    .child(div().text_xs_tw().font_weight(FontWeight::SEMIBOLD).child("Subscriber growth & daily net change"))
+                    .child(
+                        div()
+                            .text_xs_tw()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Subscriber growth & daily net change"),
+                    )
                     .child(
                         div()
                             .font_mono_tw()
@@ -642,7 +640,14 @@ impl Render for AddonStatistics {
             .child(version_releases_card(&stats.versions, &t).flex_1().min_w_0())
             .child(ratings_card(&stats.ratings, &t).flex_1().min_w_0());
 
-        div().flex().flex_col().gap(px(12.0)).child(download_card).child(subscriber_card).child(bottom_row).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(download_card)
+            .child(subscriber_card)
+            .child(bottom_row)
+            .into_any_element()
     }
 }
 

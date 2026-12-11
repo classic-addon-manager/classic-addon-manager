@@ -251,78 +251,84 @@ impl Render for AddonDetails {
             cx,
         );
 
-        let body: AnyElement = if editing {
-            if loaded.loading || pending.loading {
-                loading_block("Loading declaration...", cx).py(px(64.0)).into_any_element()
-            } else if let Some(error) = loaded.error.clone() {
-                div().text_sm_tw().text_color(t.destructive).child(error).into_any_element()
-            } else if let Some(id) = pending_id
-                && pending_form.is_none()
-            {
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(12.0))
-                    .py(px(64.0))
-                    .child(div().text_center().text_sm_tw().text_color(t.destructive).child(
-                        pending.error.clone().unwrap_or_else(|| "This submission could not be loaded.".into()),
-                    ))
-                    .child(Button::new("pending-retry").variant(ButtonVariant::Outline).label("Retry").on_click({
-                        let queries = self.queries.clone();
-                        move |_, _, cx| {
-                            queries.update(cx, |q, cx| q.refetch_values(&EditorSource::Submission { id }, cx))
-                        }
-                    }))
-                    .into_any_element()
-            } else {
-                if self.edit_panel.is_none() {
-                    let initial = pending_form.or(form).unwrap_or_default();
-                    let props = EditPanelProps {
-                        initial,
-                        initial_submission_id: pending_id,
-                        name_locked: true,
-                        require_changes: review.map(|r| r.status) != Some(ReviewOutcome::Rejected),
-                        intro_title: EditPanelProps::DEFAULT_TITLE,
-                        intro_note: EditPanelProps::DEFAULT_NOTE,
-                        submit_label,
-                        scroll: Some(self.scroll.clone()),
-                    };
-                    let panel = cx.new(|cx| AddonEditPanel::new(props, window, cx));
-                    cx.subscribe(&panel, |this, _, event: &EditPanelEvent, cx| match event {
-                        EditPanelEvent::Cancel => this.leave_edit(cx),
-                        EditPanelEvent::Submitted => {
-                            this.leave_edit(cx);
-                            this.host.refresh(cx).detach();
-                        }
-                    })
-                    .detach();
-                    self.edit_panel = Some(panel);
-                }
-                self.edit_panel.clone().unwrap().into_any_element()
-            }
-        } else {
-            match self.tab {
-                AddonTab::Overview => {
-                    self.overview_pane(&display, form.as_ref(), stats_view.stats.as_ref(), stats_view.loading, review, cx)
-                }
-                AddonTab::Analytics => match &self.statistics {
-                    Some(s) => s.clone().into_any_element(),
-                    None => div().into_any_element(),
-                },
-                AddonTab::Listing => {
-                    if loaded.loading && display.description.is_empty() && display.repo.is_empty() {
-                        loading_block("Loading declaration...", cx).py(px(64.0)).into_any_element()
-                    } else if let Some(error) = loaded.error.clone() {
-                        div().text_sm_tw().text_color(t.destructive).child(error).into_any_element()
-                    } else {
-                        self.listing_pane(&display, form.as_ref(), &t)
+        let body: AnyElement =
+            if editing {
+                if loaded.loading || pending.loading {
+                    loading_block("Loading declaration...", cx).py(px(64.0)).into_any_element()
+                } else if let Some(error) = loaded.error.clone() {
+                    div().text_sm_tw().text_color(t.destructive).child(error).into_any_element()
+                } else if let Some(id) = pending_id
+                    && pending_form.is_none()
+                {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(12.0))
+                        .py(px(64.0))
+                        .child(div().text_center().text_sm_tw().text_color(t.destructive).child(
+                            pending.error.clone().unwrap_or_else(|| "This submission could not be loaded.".into()),
+                        ))
+                        .child(Button::new("pending-retry").variant(ButtonVariant::Outline).label("Retry").on_click({
+                            let queries = self.queries.clone();
+                            move |_, _, cx| {
+                                queries.update(cx, |q, cx| q.refetch_values(&EditorSource::Submission { id }, cx))
+                            }
+                        }))
+                        .into_any_element()
+                } else {
+                    if self.edit_panel.is_none() {
+                        let initial = pending_form.or(form).unwrap_or_default();
+                        let props = EditPanelProps {
+                            initial,
+                            initial_submission_id: pending_id,
+                            name_locked: true,
+                            require_changes: review.map(|r| r.status) != Some(ReviewOutcome::Rejected),
+                            intro_title: EditPanelProps::DEFAULT_TITLE,
+                            intro_note: EditPanelProps::DEFAULT_NOTE,
+                            submit_label,
+                            scroll: Some(self.scroll.clone()),
+                        };
+                        let panel = cx.new(|cx| AddonEditPanel::new(props, window, cx));
+                        cx.subscribe(&panel, |this, _, event: &EditPanelEvent, cx| match event {
+                            EditPanelEvent::Cancel => this.leave_edit(cx),
+                            EditPanelEvent::Submitted => {
+                                this.leave_edit(cx);
+                                this.host.refresh(cx).detach();
+                            }
+                        })
+                        .detach();
+                        self.edit_panel = Some(panel);
                     }
+                    self.edit_panel.clone().unwrap().into_any_element()
                 }
-                AddonTab::Activity => self.activity_pane(&display, cx),
-            }
-        };
+            } else {
+                match self.tab {
+                    AddonTab::Overview => self.overview_pane(
+                        &display,
+                        form.as_ref(),
+                        stats_view.stats.as_ref(),
+                        stats_view.loading,
+                        review,
+                        cx,
+                    ),
+                    AddonTab::Analytics => match &self.statistics {
+                        Some(s) => s.clone().into_any_element(),
+                        None => div().into_any_element(),
+                    },
+                    AddonTab::Listing => {
+                        if loaded.loading && display.description.is_empty() && display.repo.is_empty() {
+                            loading_block("Loading declaration...", cx).py(px(64.0)).into_any_element()
+                        } else if let Some(error) = loaded.error.clone() {
+                            div().text_sm_tw().text_color(t.destructive).child(error).into_any_element()
+                        } else {
+                            self.listing_pane(&display, form.as_ref(), &t)
+                        }
+                    }
+                    AddonTab::Activity => self.activity_pane(&display, cx),
+                }
+            };
 
         div().size_full().min_h_0().flex().flex_col().child(hero).child(
             ScrollArea::new("addon-details-scroll")
@@ -375,12 +381,9 @@ impl AddonDetails {
                 alpha(tw(Tw::Amber, 500), 0.12),
                 alpha(tw(Tw::Amber, 500), 0.28),
             )),
-            Some(ReviewOutcome::Rejected) => Some(soft_pill(
-                "Edits rejected",
-                t.destructive,
-                alpha(t.destructive, 0.12),
-                alpha(t.destructive, 0.3),
-            )),
+            Some(ReviewOutcome::Rejected) => {
+                Some(soft_pill("Edits rejected", t.destructive, alpha(t.destructive, 0.12), alpha(t.destructive, 0.3)))
+            }
             _ => None,
         };
 
@@ -482,12 +485,7 @@ impl AddonDetails {
                     .overflow_hidden()
                     .font_mono_tw()
                     .text_px_tw(11.5)
-                    .child(
-                        Icon::new(icons::TAG)
-                            .size(px(11.0))
-                            .flex_none()
-                            .text_color(alpha(t.muted_foreground, 0.75)),
-                    )
+                    .child(Icon::new(icons::TAG).size(px(11.0)).flex_none().text_color(alpha(t.muted_foreground, 0.75)))
                     .child(div().min_w_0().truncate().child(tag.to_string())),
             );
         } else if display.library {
@@ -511,52 +509,54 @@ impl AddonDetails {
                 })),
         );
 
-        let tab_bar = div().mt(px(10.0)).flex().items_center().gap(px(20.0)).children(AddonTab::ALL.into_iter().map(
-            |tab| {
+        let tab_bar =
+            div().mt(px(10.0)).flex().items_center().gap(px(20.0)).children(AddonTab::ALL.into_iter().map(|tab| {
                 let active = self.tab == tab && self.mode == Mode::View;
                 let border_color = if active { t.primary } else { gpui_kit::transparent_black() };
                 let label_color = if active { t.foreground } else { t.muted_foreground };
                 let fg = t.foreground;
-                let activity_badge = (tab == AddonTab::Activity).then(|| match review_status {
-                    Some(ReviewOutcome::Rejected) => Some(
-                        div()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(alpha(t.destructive, 0.32))
-                            .bg(alpha(t.destructive, 0.12))
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .text_px_tw(10.0)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.destructive)
-                            .child("1 rejected"),
-                    ),
-                    Some(ReviewOutcome::InReview) => Some(
-                        div()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(alpha(tw(Tw::Amber, 500), 0.32))
-                            .bg(alpha(tw(Tw::Amber, 500), 0.12))
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .text_px_tw(10.0)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tw(Tw::Amber, 300))
-                            .child("1 open"),
-                    ),
-                    _ if submission_count > 0 => Some(
-                        div()
-                            .rounded_full()
-                            .bg(t.muted)
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .font_mono_tw()
-                            .text_px_tw(10.0)
-                            .text_color(t.muted_foreground)
-                            .child(submission_count.to_string()),
-                    ),
-                    _ => None,
-                }).flatten();
+                let activity_badge = (tab == AddonTab::Activity)
+                    .then(|| match review_status {
+                        Some(ReviewOutcome::Rejected) => Some(
+                            div()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(alpha(t.destructive, 0.32))
+                                .bg(alpha(t.destructive, 0.12))
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .text_px_tw(10.0)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.destructive)
+                                .child("1 rejected"),
+                        ),
+                        Some(ReviewOutcome::InReview) => Some(
+                            div()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(alpha(tw(Tw::Amber, 500), 0.32))
+                                .bg(alpha(tw(Tw::Amber, 500), 0.12))
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .text_px_tw(10.0)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(tw(Tw::Amber, 300))
+                                .child("1 open"),
+                        ),
+                        _ if submission_count > 0 => Some(
+                            div()
+                                .rounded_full()
+                                .bg(t.muted)
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .font_mono_tw()
+                                .text_px_tw(10.0)
+                                .text_color(t.muted_foreground)
+                                .child(submission_count.to_string()),
+                        ),
+                        _ => None,
+                    })
+                    .flatten();
                 div()
                     .id(tab.id())
                     .flex()
@@ -574,8 +574,7 @@ impl AddonDetails {
                     .child(tab.label())
                     .children(activity_badge)
                     .test_support()
-            },
-        ));
+            }));
 
         div()
             .flex_none()
@@ -717,7 +716,11 @@ impl AddonDetails {
             } else if stats_loading {
                 Skeleton::new().w_full().h(px(94.0)).into_any_element()
             } else {
-                div().text_xs_tw().text_color(t.muted_foreground).child("Download trend unavailable.").into_any_element()
+                div()
+                    .text_xs_tw()
+                    .text_color(t.muted_foreground)
+                    .child("Download trend unavailable.")
+                    .into_any_element()
             };
             surface_card(&t)
                 .child(
@@ -745,11 +748,8 @@ impl AddonDetails {
         };
 
         let health_card = self.listing_health_card(display, form, &t, cx);
-        let bottom_row = div()
-            .flex()
-            .gap(px(12.0))
-            .child(adoption_card.flex_1().min_w_0())
-            .child(health_card.flex_1().min_w_0());
+        let bottom_row =
+            div().flex().gap(px(12.0)).child(adoption_card.flex_1().min_w_0()).child(health_card.flex_1().min_w_0());
 
         div()
             .flex()
@@ -882,7 +882,8 @@ impl AddonDetails {
         let keywords = form.map(|f| list_of(&f.values, "keywords")).unwrap_or_default();
         let dependencies = form.map(|f| list_of(&f.values, "dependencies")).unwrap_or_default();
         let kofi = form.map(|f| text_of(&f.values, "kofi")).unwrap_or_default();
-        let published_meta = display.added_at.as_ref().map(|d| SharedString::from(format!("Published {}", fmt::local_date(d))));
+        let published_meta =
+            display.added_at.as_ref().map(|d| SharedString::from(format!("Published {}", fmt::local_date(d))));
 
         let mut cells = Vec::new();
         if !display.repo.is_empty() {
@@ -1011,17 +1012,13 @@ impl AddonDetails {
                                                 .child(StatusChip::new(entry.tone, entry.status.clone())),
                                         )
                                         .child(
-                                            div()
-                                                .mt(px(4.0))
-                                                .text_xs_tw()
-                                                .text_color(t.muted_foreground)
-                                                .child(
-                                                    entry
-                                                        .date
-                                                        .as_ref()
-                                                        .map(fmt::local_date)
-                                                        .unwrap_or_else(|| "Date unavailable".into()),
-                                                ),
+                                            div().mt(px(4.0)).text_xs_tw().text_color(t.muted_foreground).child(
+                                                entry
+                                                    .date
+                                                    .as_ref()
+                                                    .map(fmt::local_date)
+                                                    .unwrap_or_else(|| "Date unavailable".into()),
+                                            ),
                                         ),
                                 )
                                 .child(
@@ -1090,8 +1087,7 @@ fn render_kpi_strip(
 
     let (latest_val, latest_sub) = match stats {
         Some(s) => {
-            let total: i64 =
-                VersionLagBucket::ALL.iter().map(|b| s.versions.buckets.count(*b)).sum();
+            let total: i64 = VersionLagBucket::ALL.iter().map(|b| s.versions.buckets.count(*b)).sum();
             if total > 0 {
                 let latest_count = s.versions.buckets.count(VersionLagBucket::Latest);
                 let tag = s
@@ -1114,7 +1110,13 @@ fn render_kpi_strip(
         .gap(px(8.0))
         .child(kpi_card("Downloads", fmt::number(dl_total), dl_sub, false, t))
         .child(kpi_card("Subscribers", sub_val, sub_sub, loading && stats.is_none(), t))
-        .child(kpi_card("Liked", like_val, like_sub, loading && stats.is_none() && display.like_percentage.is_none(), t))
+        .child(kpi_card(
+            "Liked",
+            like_val,
+            like_sub,
+            loading && stats.is_none() && display.like_percentage.is_none(),
+            t,
+        ))
         .child(kpi_card("On latest", latest_val, latest_sub, loading && stats.is_none(), t))
 }
 
@@ -1158,13 +1160,7 @@ fn kpi_muted_sub(text: impl Into<SharedString>, t: &Tokens) -> AnyElement {
     div().min_w_0().truncate().text_px_tw(11.0).text_color(t.muted_foreground).child(text.into()).into_any_element()
 }
 
-fn health_row(
-    ok: bool,
-    label: &'static str,
-    detail: &str,
-    action: Option<AnyElement>,
-    t: &Tokens,
-) -> Div {
+fn health_row(ok: bool, label: &'static str, detail: &str, action: Option<AnyElement>, t: &Tokens) -> Div {
     let icon = if ok {
         Icon::new(icons::CHECK).size(px(13.0)).flex_none().text_color(tw(Tw::Emerald, 400))
     } else {

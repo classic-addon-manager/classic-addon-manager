@@ -204,8 +204,7 @@ impl Render for SubmissionDetails {
                     name_locked: kind == DeclarationKind::Update,
                     require_changes: false,
                     intro_title: if rejected { "Resubmit for review" } else { "Update submission" },
-                    intro_note:
-                        "Leaving this form discards unsent edits. Nothing goes live until this submission is approved.",
+                    intro_note: "Leaving this form discards unsent edits. Nothing goes live until this submission is approved.",
                     submit_label: if rejected { "Resubmit for review" } else { "Update submission" },
                     scroll: Some(self.scroll.clone()),
                 };
@@ -274,8 +273,7 @@ struct SubmissionView<'a> {
 
 impl SubmissionDetails {
     fn render_hero(&self, view: &SubmissionView<'_>, t: &Tokens, cx: &mut Context<Self>) -> Div {
-        let SubmissionView { title, author, kind, status, closed, repo, branch, can_revise, message_count, .. } =
-            *view;
+        let SubmissionView { title, author, kind, status, closed, repo, branch, can_revise, message_count, .. } = *view;
         let (accent, status_pill) = if closed {
             (
                 t.muted_foreground,
@@ -431,20 +429,17 @@ impl SubmissionDetails {
         };
 
         let actions = div().flex().flex_none().items_center().when(can_revise, |d| {
-            d.child(
-                Button::new("submission-revise")
-                    .size(ButtonSize::Sm)
-                    .label(cta_label)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.editing {
-                            this.editing = false;
-                            this.edit_panel = None;
-                            cx.notify();
-                        } else {
-                            this.start_edit(cx);
-                        }
-                    })),
-            )
+            d.child(Button::new("submission-revise").size(ButtonSize::Sm).label(cta_label).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if this.editing {
+                        this.editing = false;
+                        this.edit_panel = None;
+                        cx.notify();
+                    } else {
+                        this.start_edit(cx);
+                    }
+                },
+            )))
         });
 
         let tab_bar = div().mt(px(10.0)).flex().items_center().gap(px(20.0)).children(
@@ -504,41 +499,34 @@ impl SubmissionDetails {
                     .justify_between()
                     .gap(px(12.0))
                     .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(avatar)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .h(px(24.0))
-                                            .min_w_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(7.0))
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .flex_shrink(1.0)
-                                                    .truncate()
-                                                    .text_lg_tw()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(title.to_string()),
-                                            )
-                                            .child(status_pill),
-                                    )
-                                    .child(sub_line),
-                            ),
+                        div().flex().flex_1().min_w_0().items_center().gap(px(12.0)).child(avatar).child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .h(px(24.0))
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.0))
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_shrink(1.0)
+                                                .truncate()
+                                                .text_lg_tw()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(title.to_string()),
+                                        )
+                                        .child(status_pill),
+                                )
+                                .child(sub_line),
+                        ),
                     )
                     .child(actions),
             )
@@ -548,18 +536,7 @@ impl SubmissionDetails {
 
     fn render_review_tab(&self, view: &SubmissionView<'_>, t: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let SubmissionView {
-            id,
-            detail,
-            kind,
-            status,
-            round,
-            by_round,
-            form,
-            repo,
-            editable,
-            can_revise,
-            busy,
-            ..
+            id, detail, kind, status, round, by_round, form, repo, editable, can_revise, busy, ..
         } = *view;
         let is_update = kind == DeclarationKind::Update;
         let progress_caption = match status {
@@ -629,10 +606,7 @@ impl SubmissionDetails {
             .when(!earlier_msgs.is_empty(), |d| {
                 let count = earlier_msgs.len();
                 let expanded = self.show_earlier_comments;
-                let toggle_label = format!(
-                    "{count} earlier comment{}",
-                    if count == 1 { "" } else { "s" }
-                );
+                let toggle_label = format!("{count} earlier comment{}", if count == 1 { "" } else { "s" });
                 let fg = t.foreground;
                 d.child(
                     div()
@@ -649,7 +623,9 @@ impl SubmissionDetails {
                             this.show_earlier_comments = !this.show_earlier_comments;
                             cx.notify();
                         }))
-                        .child(Icon::new(if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }).size(px(13.0)))
+                        .child(
+                            Icon::new(if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }).size(px(13.0)),
+                        )
                         .child(toggle_label),
                 )
                 .when(expanded, |d| {
@@ -780,7 +756,14 @@ impl SubmissionDetails {
                     ),
             );
 
-        div().flex().flex_col().gap(px(12.0)).child(progress_card).child(feedback_card).child(summary_card).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(progress_card)
+            .child(feedback_card)
+            .child(summary_card)
+            .into_any_element()
     }
 }
 
@@ -797,16 +780,23 @@ fn render_submitted_declaration(
     let tags = list_of(&form.values, "tags");
     let keywords = list_of(&form.values, "keywords");
     let deps = list_of(&form.values, "dependencies");
-    let right_meta = created_at
-        .map(|d| SharedString::from(format!("Submitted {}", fmt::local_date(d))))
-        .or_else(|| Some(SharedString::from(if kind == DeclarationKind::New { "New addon" } else { "Listing update" })));
+    let right_meta =
+        created_at.map(|d| SharedString::from(format!("Submitted {}", fmt::local_date(d)))).or_else(|| {
+            Some(SharedString::from(if kind == DeclarationKind::New { "New addon" } else { "Listing update" }))
+        });
 
     let mut cells = vec![
         MetaCell::text("Name", text_of(&form.values, "name"), false, t),
         MetaCell::text("Author", text_of(&form.values, "author"), false, t),
     ];
     if !repo.is_empty() {
-        cells.push(MetaCell::link("sub-decl-repo", "Repository", repo.clone(), format!("https://github.com/{repo}"), t));
+        cells.push(MetaCell::link(
+            "sub-decl-repo",
+            "Repository",
+            repo.clone(),
+            format!("https://github.com/{repo}"),
+            t,
+        ));
     }
     cells.push(MetaCell {
         label: "Branch",
@@ -829,11 +819,7 @@ fn render_submitted_declaration(
     declaration_card("Submitted declaration", right_meta, &description, cells, t).into_any_element()
 }
 
-fn render_revision_history(
-    id: i64,
-    by_round: &BTreeMap<i64, Vec<&SubmissionMessage>>,
-    t: &Tokens,
-) -> AnyElement {
+fn render_revision_history(id: i64, by_round: &BTreeMap<i64, Vec<&SubmissionMessage>>, t: &Tokens) -> AnyElement {
     if by_round.is_empty() {
         return surface_card(t)
             .child(div().text_xs_tw().font_weight(FontWeight::SEMIBOLD).child("Revision history"))
