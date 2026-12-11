@@ -1,11 +1,10 @@
-//! Statistics pane of an addon: metrics, download and subscriber charts, ratings and version adoption. The charts are
-//! gpui-component's `BarChart` and `AreaChart`, which lay out the axes, grid and hover tooltip themselves. This file
-//! picks the days a chart shows and formats the figures.
+//! Analytics pane of an addon and shared chart/metric helpers also used on Overview: daily downloads, subscriber
+//! growth and net change, ratings breakdown, and version adoption.
 use cam_core::api::developer::types::{AddonRatingStats, AddonVersionStats, SnapshotPoint, VersionLagBucket};
 use cam_ui::{
-    components::{Button, ButtonSize, ButtonVariant, spinner},
+    components::{Button, ButtonVariant, spinner},
     icons,
-    theme::{Tokens, TokensExt, TwText, alpha},
+    theme::{Tokens, TokensExt, TwText, alpha, radius},
 };
 use chrono::{Duration, NaiveDate};
 use gpui_kit::component::{
@@ -17,16 +16,18 @@ use gpui_kit::component::{
     },
 };
 use gpui_kit::{
-    Context, Corners, Div, Entity, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, relative,
+    Context, Corners, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    relative,
 };
 
-use super::queries::DevQueries;
+use super::{bits::surface_card, queries::DevQueries};
 use crate::ui::format::format_number;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Series window and formatting
 // ---------------------------------------------------------------------------------------------------------------------
+
 /// One day of a chart series. A figure is `None` when it is not available for that day.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartPoint {
@@ -72,8 +73,32 @@ pub fn format_ratio(value: f64) -> String {
     if frac == 0 { format!("{sign}{}%", format_number(int)) } else { format!("{sign}{}.{frac}%", format_number(int)) }
 }
 
+/// Sum of recorded daily downloads in the last `days` UTC days. Returns `None` when no day in the window recorded a
+/// daily download delta.
+pub(super) fn period_downloads_delta(series: &[SnapshotPoint], days: u32, today: NaiveDate) -> Option<i64> {
+    let pts = series_in_window(series, days, today);
+    let mut any = false;
+    let mut sum = 0i64;
+    for p in pts {
+        if let Some(d) = p.daily_downloads {
+            any = true;
+            sum += d;
+        }
+    }
+    any.then_some(sum)
+}
+
+/// Net subscriber change across the last `days` UTC days (latest recorded minus earliest recorded in window).
+pub(super) fn period_subscriber_delta(series: &[SnapshotPoint], days: u32, today: NaiveDate) -> Option<i64> {
+    let pts: Vec<i64> = series_in_window(series, days, today).into_iter().filter_map(|p| p.subscribers).collect();
+    if pts.len() < 2 {
+        return None;
+    }
+    Some(*pts.last().unwrap() - *pts.first().unwrap())
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
-// Charts
+// Charts & shared visual pieces
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// Most x labels a chart shows, spread evenly from the first day to the last. A 7-day chart labels every day.
@@ -86,13 +111,8 @@ fn days(points: &[ChartPoint], figure: impl Fn(&ChartPoint) -> Option<i64>) -> V
     points.iter().map(|p| (format_snapshot_day(p.taken_on).into(), figure(p))).collect()
 }
 
-/// Gap between bars as a share of their band. A bar chart picks the hovered band by rounding from the start of a band,
-/// so the hover moves to the next band halfway between two band starts. At half a band or more, every bar ends before
-/// that point and the tooltip names the bar under the pointer.
 const BAR_GAP: f32 = 0.5;
 
-/// Bar chart of a daily figure with one band per day. A day without a figure keeps its band, draws no bar, and its
-/// tooltip says `No data`. `id` tells the bar charts of the pane apart, since they are built at the same place.
 fn daily_bars(
     id: &'static str,
     days: Vec<Day>,
@@ -111,7 +131,6 @@ fn daily_bars(
         .tooltip_value(|d: &Day, _| d.1.map_or_else(|| "No data".into(), |v| format_number(v).into()))
 }
 
-/// One bar of the version chart.
 struct VersionBar {
     release_id: i64,
     tag: SharedString,
@@ -121,7 +140,6 @@ struct VersionBar {
     color: Hsla,
 }
 
-/// Band of a version bar: the release id, which tells apart two releases with the same tag, and the tag.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct VersionBand(i64, SharedString);
 
@@ -131,16 +149,10 @@ impl From<VersionBand> for SharedString {
     }
 }
 
-/// Thickest a version bar gets, and the space before the first bar and after the last, as a share of a band. The
-/// version chart and its tag column both lay their bands out with these, so each tag sits level with its bar.
-const VERSION_BAR_MAX: f32 = 30.0;
+const VERSION_BAR_MAX: f32 = 26.0;
 const VERSION_OUTER_GAP: f32 = 0.2;
-/// Line height of a tag in the tag column.
 const VERSION_TAG_HEIGHT: f32 = 16.0;
 
-/// The tags of the version chart, right-aligned in a column `height` tall, each centred on its bar. The chart's own
-/// labels sit 2 px from the bars, a gap it has no setting for, so the chart draws none and this column takes their
-/// place.
 fn version_tags(bars: &[VersionBar], height: f32, t: &Tokens) -> Div {
     let scale = ScaleBand::new(0..bars.len(), [0.0, height])
         .padding_inner(BAR_GAP)
@@ -148,19 +160,25 @@ fn version_tags(bars: &[VersionBar], height: f32, t: &Tokens) -> Div {
         .max_band_width(VERSION_BAR_MAX);
     let half_bar = scale.band_width() / 2.0;
     let mut top = 0.0;
-    div().flex_none().flex().flex_col().items_end().text_xs_tw().text_color(t.muted_foreground).children(
-        bars.iter().enumerate().map(|(i, bar)| {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_end()
+        .font_mono_tw()
+        .text_xs_tw()
+        .text_color(t.muted_foreground)
+        .children(bars.iter().enumerate().map(|(i, bar)| {
             let tag_top = scale.tick(&i).unwrap_or(0.0) + half_bar - VERSION_TAG_HEIGHT / 2.0;
             let gap = tag_top - top;
             top = tag_top + VERSION_TAG_HEIGHT;
             div().mt(px(gap)).h(px(VERSION_TAG_HEIGHT)).line_height(px(VERSION_TAG_HEIGHT)).child(bar.tag.clone())
-        }),
-    )
+        }))
 }
 
-const LAG_ORDER: [VersionLagBucket; 4] = VersionLagBucket::ALL;
+pub(super) const LAG_ORDER: [VersionLagBucket; 4] = VersionLagBucket::ALL;
 
-fn lag_label(b: VersionLagBucket) -> &'static str {
+pub(super) fn lag_label(b: VersionLagBucket) -> &'static str {
     match b {
         VersionLagBucket::Latest => "Latest",
         VersionLagBucket::OneBehind => "1 behind",
@@ -169,12 +187,12 @@ fn lag_label(b: VersionLagBucket) -> &'static str {
     }
 }
 
-fn lag_color(b: VersionLagBucket, t: &Tokens) -> Hsla {
+pub(super) fn lag_color(b: VersionLagBucket, t: &Tokens) -> Hsla {
     match b {
         VersionLagBucket::Latest => t.primary,
         VersionLagBucket::OneBehind => alpha(t.primary, 0.6),
         VersionLagBucket::TwoBehind => alpha(t.primary, 0.35),
-        VersionLagBucket::Unavailable => alpha(t.destructive, 0.7),
+        VersionLagBucket::Unavailable => alpha(t.muted_foreground, 0.4),
     }
 }
 
@@ -187,20 +205,47 @@ fn note(text: &'static str, t: &Tokens) -> Div {
 }
 
 fn empty(text: &'static str, t: &Tokens) -> Div {
-    div().text_sm_tw().text_color(t.muted_foreground).child(text)
+    div().text_xs_tw().text_color(t.muted_foreground).child(text)
 }
 
-fn metric(label: &'static str, value: String, t: &Tokens) -> Div {
+/// Compact `7d | 30d` segmented pill toggle used on both Overview and Analytics charts.
+pub(super) fn period_toggle(
+    id_prefix: &'static str,
+    active: u32,
+    t: &Tokens,
+    on_select: impl Fn(u32, &mut Window, &mut gpui_kit::App) + Clone + 'static,
+) -> Div {
     div()
-        .child(div().text_xs_tw().text_color(t.muted_foreground).child(label))
-        .child(div().mt_1().text_2xl_tw().child(value))
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .rounded(radius::MD)
+        .border_1()
+        .border_color(t.border)
+        .bg(alpha(t.background, 0.85))
+        .p(px(2.0))
+        .children([7u32, 30].map(|days| {
+            let is_active = active == days;
+            let on_select = on_select.clone();
+            let fg = t.foreground;
+            let muted = t.muted_foreground;
+            div()
+                .id((id_prefix, days as usize))
+                .rounded(radius::SM)
+                .px(px(8.0))
+                .py(px(2.0))
+                .text_px_tw(11.0)
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .text_color(if is_active { fg } else { muted })
+                .when(is_active, |d| d.bg(t.muted))
+                .when(!is_active, |d| d.hover(move |s| s.text_color(fg)))
+                .on_click(move |_, window, cx| on_select(days, window, cx))
+                .child(format!("{days}d"))
+        }))
 }
 
-fn heading(text: &'static str) -> Div {
-    div().flex().items_center().gap_2().text_sm_tw().font_weight(FontWeight::MEDIUM).child(text)
-}
-
-fn daily_download_chart(points: &[ChartPoint], t: &Tokens) -> Div {
+pub(super) fn daily_download_chart(id: &'static str, points: &[ChartPoint], height: f32, t: &Tokens) -> Div {
     if points.is_empty() {
         return empty("No snapshots in this period.", t);
     }
@@ -208,23 +253,89 @@ fn daily_download_chart(points: &[ChartPoint], t: &Tokens) -> Div {
         return empty("No daily download deltas in this period.", t);
     }
     let primary = t.primary;
-    let chart = daily_bars("stats-downloads", days(points, |p| p.daily_downloads), "Downloads", move |_| primary);
-    chart_box(160.0, chart)
+    let chart = daily_bars(id, days(points, |p| p.daily_downloads), "Downloads", move |_| primary);
+    chart_box(height, chart)
 }
 
-/// Chart of the subscriber count over `recorded`, the days of the window with a snapshot. The chart can't leave a day
-/// empty, so a day without a snapshot is left off the axis and the line joins the days around it. One day has no area
-/// to fill and is drawn as a dot.
+/// Compact stacked-bar version adoption card for Overview.
+pub(super) fn version_adoption_card(versions: &AddonVersionStats, t: &Tokens) -> Div {
+    let total: i64 = LAG_ORDER.iter().map(|b| versions.buckets.count(*b)).sum();
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(div().text_xs_tw().font_weight(FontWeight::SEMIBOLD).child("Version adoption"))
+        .child(
+            div()
+                .text_px_tw(11.0)
+                .text_color(t.muted_foreground)
+                .child(format!("{} subscribers", format_number(total))),
+        );
+    if total == 0 {
+        return surface_card(t).child(header).child(empty("No subscribers yet.", t));
+    }
+
+    let bar = div()
+        .flex()
+        .h(px(9.0))
+        .gap(px(2.0))
+        .overflow_hidden()
+        .rounded_full()
+        .bg(t.muted)
+        .children(LAG_ORDER.iter().filter_map(|&b| {
+            let count = versions.buckets.count(b);
+            (count > 0).then(|| {
+                let frac = (count as f32 / total as f32).clamp(0.02, 1.0);
+                div().h_full().w(relative(frac)).bg(lag_color(b, t))
+            })
+        }));
+
+    let row_pair = |a: VersionLagBucket, b: VersionLagBucket| {
+        let cell = |bucket: VersionLagBucket| {
+            let count = versions.buckets.count(bucket);
+            let pct = format_ratio(count as f64 / total as f64);
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .text_px_tw(11.5)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_color(t.muted_foreground)
+                        .child(div().size(px(7.0)).rounded(px(2.0)).bg(lag_color(bucket, t)))
+                        .child(lag_label(bucket)),
+                )
+                .child(div().font_mono_tw().font_weight(FontWeight::MEDIUM).text_color(t.foreground).child(pct))
+        };
+        div().flex().gap(px(14.0)).child(cell(a)).child(cell(b))
+    };
+
+    surface_card(t).child(header).child(bar).child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pt(px(2.0))
+            .child(row_pair(VersionLagBucket::Latest, VersionLagBucket::OneBehind))
+            .child(row_pair(VersionLagBucket::TwoBehind, VersionLagBucket::Unavailable)),
+    )
+}
+
 fn subscriber_chart(recorded: &[ChartPoint], t: &Tokens) -> Div {
     type Count = (SharedString, i64);
     let counts: Vec<Count> =
         recorded.iter().filter_map(|p| Some((format_snapshot_day(p.taken_on).into(), p.subscribers?))).collect();
-    // A scale from 0 to 0 places nothing, so the top is at least 1.
     let top = counts.iter().map(|d| d.1).max().unwrap_or(0).max(1) as f64;
     match counts.len() {
         0 => empty("No snapshots in this period.", t),
         1 => chart_box(
-            128.0,
+            124.0,
             LineChart::new(counts)
                 .x(|d: &Count| d.0.clone())
                 .y(|d: &Count| d.1 as f64)
@@ -235,13 +346,13 @@ fn subscriber_chart(recorded: &[ChartPoint], t: &Tokens) -> Div {
                 .tooltip_value(|d: &Count, _| format_number(d.1).into()),
         ),
         _ => chart_box(
-            128.0,
+            124.0,
             AreaChart::new(counts)
                 .x(|d: &Count| d.0.clone())
                 .y(|d: &Count| d.1 as f64)
                 .y_domain(0.0, top)
                 .stroke(t.primary)
-                .fill(alpha(t.primary, 0.35))
+                .fill(alpha(t.primary, 0.3))
                 .linear()
                 .x_tick_count(X_LABELS)
                 .name("Subscribers")
@@ -250,9 +361,6 @@ fn subscriber_chart(recorded: &[ChartPoint], t: &Tokens) -> Div {
     }
 }
 
-/// Bar chart of the daily subscriber change over the same days as [`subscriber_chart`] above it. It draws no dates:
-/// the chart puts the date of a signed bar beside the zero line, where 30 narrow bands let a neighbouring bar run
-/// through it. The chart above shows the dates, and the tooltip names the day.
 fn signed_change_chart(recorded: &[ChartPoint], t: &Tokens) -> Option<Div> {
     if recorded.iter().all(|p| p.daily_subscriber_change.is_none()) {
         return None;
@@ -261,87 +369,115 @@ fn signed_change_chart(recorded: &[ChartPoint], t: &Tokens) -> Option<Div> {
     let color = move |v: Option<i64>| if v.is_some_and(|v| v < 0) { loss } else { gain };
     let chart =
         daily_bars("stats-change", days(recorded, |p| p.daily_subscriber_change), "Change", color).band_tick_count(0);
-    Some(chart_box(96.0, chart))
+    Some(chart_box(88.0, chart))
 }
 
-fn ratings_panel(ratings: &AddonRatingStats, t: &Tokens) -> Div {
+fn ratings_card(ratings: &AddonRatingStats, t: &Tokens) -> Div {
     let total = ratings.total_votes;
     let plural = |n: i64| if n == 1 { "" } else { "s" };
-    let body = if total == 0 {
-        vec![empty("No ratings yet.", t).into_any_element()]
-    } else {
-        let like_frac = (ratings.likes as f32 / total as f32).clamp(0.0, 1.0);
-        let dislike_frac = (ratings.dislikes as f32 / total as f32).clamp(0.0, 1.0);
-        let bar = div()
-            .flex()
-            .h(px(8.0))
-            .overflow_hidden()
-            .rounded_full()
-            .bg(t.muted)
-            .child(
-                div()
-                    .h_full()
-                    .w(relative(like_frac))
-                    .bg(t.primary)
-                    .rounded_l_full()
-                    .when(like_frac >= 0.999, |d| d.rounded_r_full()),
-            )
-            .child(
-                div()
-                    .h_full()
-                    .w(relative(dislike_frac))
-                    .bg(alpha(t.muted_foreground, 0.35))
-                    .rounded_r_full()
-                    .when(like_frac <= 0.001, |d| d.rounded_l_full()),
-            );
-        let summary = format!(
-            "{} like{} · {} dislike{} · {}",
-            format_number(ratings.likes),
-            plural(ratings.likes),
-            format_number(ratings.dislikes),
-            plural(ratings.dislikes),
-            format_ratio(ratings.like_percentage.unwrap_or(0.0)),
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(div().text_xs_tw().font_weight(FontWeight::SEMIBOLD).child("Community ratings"))
+        .child(
+            div()
+                .text_px_tw(11.0)
+                .text_color(t.muted_foreground)
+                .child(format!("{} vote{}", format_number(total), plural(total))),
         );
-        let mut v = vec![
-            bar.into_any_element(),
-            div().text_sm_tw().text_color(t.muted_foreground).child(summary).into_any_element(),
-        ];
-        if ratings.deleted_accounts > 0 {
-            v.push(
-                div()
-                    .text_xs_tw()
-                    .text_color(t.muted_foreground)
-                    .child(format!(
-                        "Includes {} vote{} from deleted accounts.",
-                        format_number(ratings.deleted_accounts),
-                        plural(ratings.deleted_accounts)
-                    ))
-                    .into_any_element(),
-            );
-        }
-        v
-    };
-    div().flex().flex_col().gap_3().child(heading("Ratings")).children(body)
+
+    let card = surface_card(t).child(header);
+    if total == 0 {
+        return card.child(empty("No ratings yet.", t));
+    }
+
+    let like_frac = (ratings.likes as f32 / total as f32).clamp(0.0, 1.0);
+    let dislike_frac = (ratings.dislikes as f32 / total as f32).clamp(0.0, 1.0);
+    let pct = format_ratio(ratings.like_percentage.unwrap_or(0.0));
+    let bar = div()
+        .flex()
+        .h(px(8.0))
+        .overflow_hidden()
+        .rounded_full()
+        .bg(t.muted)
+        .child(
+            div()
+                .h_full()
+                .w(relative(like_frac))
+                .bg(t.primary)
+                .rounded_l_full()
+                .when(like_frac >= 0.999, |d| d.rounded_r_full()),
+        )
+        .child(
+            div()
+                .h_full()
+                .w(relative(dislike_frac))
+                .bg(alpha(t.muted_foreground, 0.35))
+                .rounded_r_full()
+                .when(like_frac <= 0.001, |d| d.rounded_l_full()),
+        );
+
+    card.child(
+        div()
+            .flex()
+            .items_baseline()
+            .gap(px(6.0))
+            .child(div().font_mono_tw().text_2xl_tw().font_weight(FontWeight::SEMIBOLD).child(pct))
+            .child(div().text_xs_tw().text_color(t.muted_foreground).child("positive")),
+    )
+    .child(bar)
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_xs_tw()
+            .text_color(t.muted_foreground)
+            .child(format!("{} like{}", format_number(ratings.likes), plural(ratings.likes)))
+            .child(format!("{} dislike{}", format_number(ratings.dislikes), plural(ratings.dislikes))),
+    )
+    .when(ratings.deleted_accounts > 0, |d| {
+        d.child(div().text_px_tw(11.0).text_color(t.muted_foreground).child(format!(
+            "Includes {} vote{} from deleted accounts.",
+            format_number(ratings.deleted_accounts),
+            plural(ratings.deleted_accounts)
+        )))
+    })
 }
 
-fn version_panel(versions: &AddonVersionStats, t: &Tokens) -> Div {
-    let bucket = |b: VersionLagBucket| versions.buckets.count(b);
-    let bucket_total: i64 = LAG_ORDER.iter().map(|b| bucket(*b)).sum();
-    let panel = div().flex().flex_col().gap_3().child(heading("Version adoption"));
-    if bucket_total == 0 {
-        return panel.child(empty("No subscribers yet.", t));
+fn version_releases_card(versions: &AddonVersionStats, t: &Tokens) -> Div {
+    let bucket_total: i64 = LAG_ORDER.iter().map(|b| versions.buckets.count(*b)).sum();
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(div().text_xs_tw().font_weight(FontWeight::SEMIBOLD).child("Releases in use"))
+        .child(
+            div()
+                .text_px_tw(11.0)
+                .text_color(t.muted_foreground)
+                .child(format!("{} active", format_number(bucket_total))),
+        );
+    let card = surface_card(t).child(header);
+    if bucket_total == 0 || versions.share.is_empty() {
+        return card.child(empty("No subscribers yet.", t));
     }
-    let legend = div().flex().flex_wrap().gap_x_4().gap_y_1().text_xs_tw().text_color(t.muted_foreground).children(
+
+    let legend = div().flex().flex_wrap().gap_x(px(12.0)).gap_y(px(4.0)).text_px_tw(11.0).text_color(t.muted_foreground).children(
         LAG_ORDER.iter().map(|b| {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .child(div().flex_none().size_2().rounded(px(2.0)).bg(lag_color(*b, t)))
+                .gap(px(5.0))
+                .child(div().flex_none().size(px(7.0)).rounded(px(2.0)).bg(lag_color(*b, t)))
                 .child(lag_label(*b))
-                .child(div().text_color(t.foreground).child(format_number(bucket(*b))))
+                .child(div().font_mono_tw().text_color(t.foreground).child(format_number(versions.buckets.count(*b))))
         }),
     );
+
     let bars: Vec<VersionBar> = versions
         .share
         .iter()
@@ -354,7 +490,7 @@ fn version_panel(versions: &AddonVersionStats, t: &Tokens) -> Div {
             color: lag_color(r.lag_bucket, t),
         })
         .collect();
-    let height = (bars.len() as f32 * 36.0).max(80.0);
+    let height = (bars.len() as f32 * 32.0).max(72.0);
     let tags = version_tags(&bars, height, t);
     let chart = BarChart::new(bars)
         .alignment(BarAlignment::Left)
@@ -372,12 +508,12 @@ fn version_panel(versions: &AddonVersionStats, t: &Tokens) -> Div {
         .tooltip_value(|b: &VersionBar, _| {
             format!("{} ({})", format_number(b.subscribers), format_ratio(b.share)).into()
         });
-    let row = div().flex().gap_3().child(tags).child(div().flex_1().min_w_0().h(px(height)).child(chart));
-    panel.child(legend).child(row)
+    let row = div().flex().gap(px(10.0)).child(tags).child(div().flex_1().min_w_0().h(px(height)).child(chart));
+    card.child(legend).child(row)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// View
+// Analytics View
 // ---------------------------------------------------------------------------------------------------------------------
 
 pub struct AddonStatistics {
@@ -393,7 +529,7 @@ impl AddonStatistics {
         let queries = DevQueries::global(cx);
         queries.update(cx, |q, cx| q.ensure_stats(&uuid, cx));
         let observe = cx.observe(&queries, |_, _, cx| cx.notify());
-        Self { uuid, queries, period: 7, _observe: observe }
+        Self { uuid, queries, period: 30, _observe: observe }
     }
 }
 
@@ -411,7 +547,7 @@ impl Render for AddonStatistics {
                 .py_16()
                 .text_color(t.muted_foreground)
                 .child(div().opacity(0.5).child(spinner().with_size(px(32.0))))
-                .child(div().mt_3().text_sm_tw().child("Loading statistics..."))
+                .child(div().mt_3().text_sm_tw().child("Loading analytics..."))
                 .into_any_element();
         }
         let Some(stats) = loaded.stats else {
@@ -446,71 +582,67 @@ impl Render for AddonStatistics {
             .into_iter()
             .filter(|p| p.subscribers.is_some())
             .collect();
-        let like_label = stats.ratings.like_percentage.map_or_else(|| "No votes".to_owned(), format_ratio);
 
-        let period_buttons = div().flex().gap_1().children([7u32, 30].map(|days| {
-            Button::new(("stats-period", days as usize))
-                .size(ButtonSize::Sm)
-                .variant(if self.period == days { ButtonVariant::Secondary } else { ButtonVariant::Ghost })
-                .label(format!("{days} days"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.period = days;
-                    cx.notify();
-                }))
-        }));
+        let this = cx.entity().downgrade();
+        let period_ctrl = period_toggle("analytics-period", self.period, &t, move |days, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.period = days;
+                cx.notify();
+            });
+        });
 
-        let download_chart = daily_download_chart(&download_series, &t);
-        let subscriber_chart = subscriber_chart(&recorded, &t);
-        let change_chart = signed_change_chart(&recorded, &t);
-        let ratings = ratings_panel(&stats.ratings, &t);
-        let versions = version_panel(&stats.versions, &t);
-
-        let sections: Vec<gpui_kit::AnyElement> = vec![
+        let download_card = surface_card(&t)
+            .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_8()
-                    .border_b_1()
-                    .border_color(t.border)
-                    .pb_5()
-                    .child(metric("Total downloads", format_number(stats.downloads.total), &t))
-                    .child(metric("Subscribers", format_number(stats.subscribers.current), &t))
-                    .child(metric("Liked", like_label, &t)).into_any_element(),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                div().flex().items_center().gap_2().text_sm_tw().font_weight(FontWeight::MEDIUM)
-                                    .child(Icon::new(icons::CHART_COLUMN).size(px(16.0)))
-                                    .child("Download trend"),
-                            )
-                            .child(period_buttons),
+                            .gap(px(7.0))
+                            .text_xs_tw()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(Icon::new(icons::CHART_COLUMN).size(px(14.0)).text_color(t.primary))
+                            .child("Daily downloads"),
                     )
-                    .child(download_chart)
-                    .child(note("Daily downloads. A missing day means no data was recorded, not zero downloads.", &t)).into_any_element(),
+                    .child(period_ctrl),
+            )
+            .child(daily_download_chart("analytics-downloads", &download_series, 140.0, &t))
+            .child(note("A missing day means no snapshot was recorded.", &t));
+
+        let subscriber_card = surface_card(&t)
+            .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(heading("Subscribers"))
-                    .child(subscriber_chart)
-                    .children(change_chart)
-                    .child(note(
-                        "Subscriber count over time, with daily gains and losses below. Bars below zero mean more people unsubscribed than subscribed that day.",
-                        &t,
-                    )).into_any_element(),
-                ratings.into_any_element(),
-                versions.into_any_element(),
-        ];
-        div().flex().flex_col().gap_8().children(sections).into_any_element()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(div().text_xs_tw().font_weight(FontWeight::SEMIBOLD).child("Subscriber growth & daily net change"))
+                    .child(
+                        div()
+                            .font_mono_tw()
+                            .text_xs_tw()
+                            .text_color(t.muted_foreground)
+                            .child(format!("{} current", format_number(stats.subscribers.current))),
+                    ),
+            )
+            .child(subscriber_chart(&recorded, &t))
+            .children(signed_change_chart(&recorded, &t))
+            .child(note(
+                "Subscriber count over time, with daily gains and losses below zero when more people unsubscribed.",
+                &t,
+            ));
+
+        let bottom_row = div()
+            .flex()
+            .gap(px(12.0))
+            .child(version_releases_card(&stats.versions, &t).flex_1().min_w_0())
+            .child(ratings_card(&stats.ratings, &t).flex_1().min_w_0());
+
+        div().flex().flex_col().gap(px(12.0)).child(download_card).child(subscriber_card).child(bottom_row).into_any_element()
     }
 }
 
@@ -569,7 +701,6 @@ mod tests {
     #[test]
     fn window_is_empty_without_subscribers_and_crosses_months() {
         assert!(series_in_window(&[], 30, date("2025-10-17")).is_empty());
-        // out-of-window point only
         assert!(series_in_window(&[snap("2025-01-01", 1, None, None)], 7, date("2025-10-17")).is_empty());
         let pts = series_in_window(&[snap("2025-09-20", 5, None, None)], 30, date("2025-10-17"));
         assert_eq!(pts.len(), 30);
@@ -588,5 +719,16 @@ mod tests {
         assert_eq!(format_ratio(1.0), "100%");
         assert_eq!(format_ratio(0.5812), "58.1%");
         assert_eq!(format_ratio(0.9999), "100%");
+    }
+
+    #[test]
+    fn period_deltas_compute_from_snapshots() {
+        let series = [
+            snap("2025-10-11", 100, Some(4), Some(2)),
+            snap("2025-10-14", 105, Some(7), Some(3)),
+            snap("2025-10-17", 108, Some(5), Some(1)),
+        ];
+        assert_eq!(period_downloads_delta(&series, 7, date("2025-10-17")), Some(16));
+        assert_eq!(period_subscriber_delta(&series, 7, date("2025-10-17")), Some(8));
     }
 }

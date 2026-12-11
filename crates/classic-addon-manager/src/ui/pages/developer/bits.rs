@@ -1,12 +1,14 @@
-//! Small shared pieces: the review status chip, label/value detail rows and the loading block repeated across the page.
+//! Shared UI building blocks for the developer workspace: status chips, editorial cards, metadata grids, tag pills,
+//! underline tab bar, and loading states.
 use cam_ui::{
     components::{Badge, BadgeVariant, spinner},
     icons,
-    theme::{TokensExt, Tw, TwText, alpha, tw},
+    theme::{Tokens, TokensExt, Tw, TwText, alpha, radius, tw},
 };
-use gpui_kit::component::Sizable as _;
+use chrono::{DateTime, Local, Utc};
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
@@ -30,19 +32,18 @@ impl RenderOnce for StatusChip {
         let t = cx.tokens();
         let (icon, fg, bg, border, dashed) = match self.tone {
             ReviewHistoryTone::Review => {
-                (icons::CLOCK, t.primary, alpha(t.primary, 0.15), alpha(t.primary, 0.6), false)
+                (icons::CLOCK, tw(Tw::Amber, 300), alpha(tw(Tw::Amber, 500), 0.12), alpha(tw(Tw::Amber, 500), 0.35), false)
             }
             ReviewHistoryTone::Approved => (
                 icons::CIRCLE_CHECK,
                 tw(Tw::Emerald, 300),
                 alpha(tw(Tw::Emerald, 500), 0.12),
-                alpha(tw(Tw::Emerald, 500), 0.4),
+                alpha(tw(Tw::Emerald, 500), 0.35),
                 false,
             ),
             ReviewHistoryTone::Rejected => {
-                (icons::CIRCLE_X, t.destructive, alpha(t.destructive, 0.1), alpha(t.destructive, 0.4), false)
+                (icons::CIRCLE_X, t.destructive, alpha(t.destructive, 0.1), alpha(t.destructive, 0.35), false)
             }
-            // The outline *is* the signal here, so it is stronger than a filled chip's border.
             ReviewHistoryTone::Unknown => (
                 icons::CIRCLE_DASHED,
                 t.muted_foreground,
@@ -63,72 +64,208 @@ impl RenderOnce for StatusChip {
     }
 }
 
-/// A label on the left and a value on the right (a link-styled button when `href` is set and the value is not empty).
-#[derive(IntoElement)]
-pub struct DetailField {
-    label: SharedString,
-    value: SharedString,
-    href: Option<String>,
+/// Compact pill with a status dot.
+pub fn dot_pill(label: impl Into<SharedString>, dot: Hsla, fg: Hsla, bg: Hsla, border: Hsla) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(5.0))
+        .rounded_full()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .px(px(8.0))
+        .py(px(2.5))
+        .text_px_tw(11.0)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(fg)
+        .child(div().size(px(6.0)).rounded_full().bg(dot))
+        .child(label.into())
 }
 
-impl DetailField {
-    pub fn new(label: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), value: value.into(), href: None }
-    }
-
-    pub fn href(mut self, href: Option<String>) -> Self {
-        self.href = href;
-        self
-    }
+/// Compact text-only status pill (e.g. `Edits in review`, `Library`).
+pub fn soft_pill(label: impl Into<SharedString>, fg: Hsla, bg: Hsla, border: Hsla) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .rounded_full()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .px(px(8.0))
+        .py(px(2.5))
+        .text_px_tw(11.0)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(fg)
+        .child(label.into())
 }
 
-impl RenderOnce for DetailField {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = cx.tokens();
-        let value: AnyElement = match (self.value.is_empty(), self.href) {
-            (false, Some(href)) => {
-                let primary = t.primary;
-                div()
-                    .id(SharedString::from(format!("detail-link-{}", self.label)))
-                    .cursor_pointer()
-                    .text_color(primary)
-                    .child(self.value)
-                    .hover(|s| s.text_sm_tw().underline())
-                    .on_click(move |_, _, cx| cx.open_url(&href))
-                    .into_any_element()
-            }
-            (true, _) => div().child("None").into_any_element(),
-            (false, None) => div().child(self.value).into_any_element(),
-        };
-        div()
-            .flex()
-            .flex_wrap()
-            .justify_between()
-            .gap_x(px(16.0))
-            .gap_y(px(4.0))
-            .py(px(12.0))
-            .child(div().text_color(t.muted_foreground).child(self.label))
-            .child(div().min_w_0().child(value))
-    }
-}
-
-/// A bordered, rounded list of detail rows with thin dividers between them.
-pub fn detail_list(rows: Vec<DetailField>, cx: &App) -> impl IntoElement {
-    let t = cx.tokens();
+/// Standard developer card container (`card/55`, 1px border, XL radius).
+pub fn surface_card(t: &Tokens) -> gpui_kit::Div {
     div()
         .flex()
         .flex_col()
-        .rounded(cam_ui::theme::radius::XL)
+        .gap(px(10.0))
+        .rounded(radius::XL)
         .border_1()
-        .border_color(t.border)
-        .bg(alpha(t.card, 0.4))
-        .px(px(16.0))
-        .text_sm_tw()
-        .children(
-            rows.into_iter()
-                .enumerate()
-                .map(|(i, row)| div().when(i > 0, |d| d.border_t_1().border_color(t.border)).child(row)),
+        .border_color(alpha(t.border, 0.85))
+        .bg(alpha(t.card, 0.55))
+        .p(px(14.0))
+}
+
+/// Styled pill for tags, keywords, and dependencies.
+pub fn tag_pill(label: impl Into<SharedString>, muted: bool, t: &Tokens) -> gpui_kit::Div {
+    div()
+        .rounded(radius::SM)
+        .border_1()
+        .border_color(alpha(t.border, 0.9))
+        .bg(alpha(t.foreground, 0.05))
+        .px(px(8.0))
+        .py(px(2.0))
+        .text_xs_tw()
+        .text_color(if muted { t.muted_foreground } else { alpha(t.foreground, 0.9) })
+        .child(label.into())
+}
+
+/// Monospace badge with a leading icon (used for branches and tags).
+pub fn mono_pill(icon: icons::Lucide, label: impl Into<SharedString>, t: &Tokens) -> gpui_kit::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .rounded(radius::SM)
+        .border_1()
+        .border_color(alpha(t.border, 0.9))
+        .bg(alpha(t.foreground, 0.05))
+        .px(px(8.0))
+        .py(px(2.0))
+        .font_mono_tw()
+        .text_xs_tw()
+        .text_color(t.foreground)
+        .child(Icon::new(icon).size(px(11.0)).text_color(t.muted_foreground))
+        .child(label.into())
+}
+
+/// Short local date such as `Dec 9`.
+pub fn short_date(dt: &DateTime<Utc>) -> String {
+    dt.with_timezone(&Local).format("%b %-d").to_string()
+}
+
+/// Metadata cell for the 2-column declaration card.
+pub struct MetaCell {
+    pub label: &'static str,
+    pub content: AnyElement,
+}
+
+impl MetaCell {
+    pub fn text(label: &'static str, value: impl Into<SharedString>, muted: bool, t: &Tokens) -> Self {
+        Self {
+            label,
+            content: div()
+                .text_xs_tw()
+                .text_color(if muted { t.muted_foreground } else { t.foreground })
+                .child(value.into())
+                .into_any_element(),
+        }
+    }
+
+    pub fn link(id: &'static str, label: &'static str, value: String, href: String, t: &Tokens) -> Self {
+        let primary = t.primary;
+        let muted = t.muted_foreground;
+        Self {
+            label,
+            content: div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .min_w_0()
+                .cursor_pointer()
+                .font_mono_tw()
+                .text_xs_tw()
+                .text_color(primary)
+                .hover(|s| s.underline())
+                .on_click(move |_, _, cx| cx.open_url(&href))
+                .child(div().truncate().child(value))
+                .child(Icon::new(icons::EXTERNAL_LINK).size(px(11.0)).flex_none().text_color(muted))
+                .into_any_element(),
+        }
+    }
+
+    pub fn pills(label: &'static str, items: &[String], muted: bool, t: &Tokens) -> Self {
+        let content = if items.is_empty() {
+            div().text_xs_tw().text_color(t.muted_foreground).child("None").into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(5.0))
+                .children(items.iter().map(|it| tag_pill(it.clone(), muted, t)))
+                .into_any_element()
+        };
+        Self { label, content }
+    }
+}
+
+/// Unified declaration summary card: header + description + 2-column metadata grid.
+pub fn declaration_card(
+    title: impl Into<SharedString>,
+    right_meta: Option<SharedString>,
+    description: &str,
+    cells: Vec<MetaCell>,
+    t: &Tokens,
+) -> gpui_kit::Div {
+    let mut rows = div().flex().flex_col().gap(px(12.0)).border_t_1().border_color(t.border).pt(px(12.0));
+    let mut iter = cells.into_iter();
+    while let Some(left) = iter.next() {
+        let right = iter.next();
+        rows = rows.child(
+            div()
+                .flex()
+                .gap(px(16.0))
+                .child(meta_cell_el(left, t))
+                .child(match right {
+                    Some(r) => meta_cell_el(r, t),
+                    None => div().flex_1().into_any_element(),
+                }),
+        );
+    }
+
+    surface_card(t)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(div().text_xs_tw().font_weight(FontWeight::SEMIBOLD).child(title.into()))
+                .when_some(right_meta, |d, meta| {
+                    d.child(div().text_xs_tw().text_color(t.muted_foreground).child(meta))
+                }),
         )
+        .child(
+            div()
+                .text_sm_tw()
+                .text_color(if description.is_empty() { t.muted_foreground } else { alpha(t.foreground, 0.85) })
+                .child(if description.is_empty() {
+                    "No description provided.".to_string()
+                } else {
+                    description.to_string()
+                }),
+        )
+        .child(rows)
+}
+
+fn meta_cell_el(cell: MetaCell, t: &Tokens) -> AnyElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(div().text_px_tw(11.0).text_color(t.muted_foreground).child(cell.label))
+        .child(cell.content)
+        .into_any_element()
 }
 
 /// Centered 32 px spinner at half opacity with a caption below it.
@@ -142,9 +279,4 @@ pub fn loading_block(caption: &str, cx: &App) -> gpui_kit::Div {
         .text_color(t.muted_foreground)
         .child(div().opacity(0.5).child(spinner().with_size(px(32.0))))
         .child(div().mt(px(12.0)).text_sm_tw().child(caption.to_string()))
-}
-
-/// Section heading used all over the detail panes (small text, medium weight).
-pub fn h3(text: impl Into<SharedString>) -> gpui_kit::Div {
-    div().text_sm_tw().font_weight(FontWeight::MEDIUM).child(text.into())
 }

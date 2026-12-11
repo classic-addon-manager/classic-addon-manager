@@ -13,6 +13,11 @@ pub fn local_time(value: &DateTime<Utc>) -> String {
     value.with_timezone(&Local).format(&pattern).to_string().replacen(',', "", 1)
 }
 
+/// Time of day such as `16:31` or `04:31 PM`, matching the OS clock preference.
+pub fn local_clock(value: &DateTime<Utc>) -> String {
+    cam_core::clock::local(value).format(crate::ui::format::clock_format()).to_string()
+}
+
 /// `n` with thousands separators.
 pub fn number(n: i64) -> String {
     crate::ui::format::format_number(n)

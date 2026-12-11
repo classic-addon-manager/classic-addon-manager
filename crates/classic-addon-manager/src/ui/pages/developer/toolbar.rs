@@ -1,7 +1,7 @@
-//! Title-bar slot for the Developer workspace: a 28 px column-locked scope switcher (`All` / `Addons` / `Submissions`)
-//! and joined `[ Refresh | + New addon ]` action group matching `DetailTitleBar`, plus a `<- Developer / New addon`
-//! breadcrumb while the publish form is open.
-use std::time::{Duration, Instant};
+//! Title-bar slot for the Developer workspace: a compact `</> Developer / <selection>` breadcrumb aligned to the
+//! workspace column, a joined `[ Refresh | + New addon ]` action group matching `DetailTitleBar`, and a
+//! `<- Developer / New addon` breadcrumb while the publish form is open.
+use std::time::Instant;
 
 use cam_ui::{
     components::{Side, Tooltip, spinner},
@@ -11,108 +11,38 @@ use cam_ui::{
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement as _, Styled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use super::{DeveloperPage, owned::OwnedSubmissionStatus, queries::DevQueries};
+use super::{Breadcrumb, DeveloperPage, queries::DevQueries};
 use crate::{
     state,
     ui::shell::{self, titlebar::NoDrag as _},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeveloperScope {
-    All,
-    Addons,
-    Submissions,
-}
-
-impl DeveloperScope {
-    const fn id(self) -> &'static str {
-        match self {
-            Self::All => "dev-scope-all",
-            Self::Addons => "dev-scope-addons",
-            Self::Submissions => "dev-scope-submissions",
-        }
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Addons => "Addons",
-            Self::Submissions => "Submissions",
-        }
-    }
-}
-
-const HIGHLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
-/// Matches `groups`'s horizontal padding in `DeveloperPage::workspace` so the scope bar aligns with the list cards.
-const LIST_PADDING_X: f32 = 12.0;
+/// Horizontal padding matching the master rail search box so the breadcrumb aligns with the rail's inner edge.
+const RAIL_PADDING_X: f32 = 12.0;
 
 /// Leading draggable spacer inside the titlebar slot that aligns the toolbar's left edge with the Developer workspace
 /// content column.
 #[inline]
 const fn workspace_left_inset(has_daru: bool) -> f32 {
-    let inset = shell::SIDEBAR_WIDTH + LIST_PADDING_X - shell::titlebar::slot_left_offset(has_daru);
+    let inset = shell::SIDEBAR_WIDTH + RAIL_PADDING_X - shell::titlebar::slot_left_offset(has_daru);
     if inset > 0.0 { inset } else { 0.0 }
-}
-
-/// Zero-allocation count label for the common single-digit case; falls back to an owned string for `>= 10`.
-#[inline]
-fn count_label(n: usize) -> SharedString {
-    const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
-    if let Some(&s) = DIGITS.get(n) { SharedString::new_static(s) } else { SharedString::from(n.to_string()) }
 }
 
 pub struct DeveloperToolbar {
     page: WeakEntity<DeveloperPage>,
     queries: Entity<DevQueries>,
     show_spinner: bool,
-    highlight_submissions: bool,
-    /// Last seen `(submission_id, status)` snapshot used to detect poll updates without string allocations.
-    previous: Option<Vec<(i64, OwnedSubmissionStatus)>>,
-    highlight_task: Option<Task<()>>,
 }
 
 impl DeveloperToolbar {
     pub fn new(page: &Entity<DeveloperPage>, queries: Entity<DevQueries>, cx: &mut Context<Self>) -> Self {
         cx.observe(page, |_, _, cx| cx.notify()).detach();
-        cx.observe(&queries, |this, _, cx| {
-            this.observe_data(cx);
-            cx.notify();
-        })
-        .detach();
-        let mut this = Self {
-            page: page.downgrade(),
-            queries,
-            show_spinner: false,
-            highlight_submissions: false,
-            previous: None,
-            highlight_task: None,
-        };
-        this.observe_data(cx);
-        this
-    }
-
-    /// Highlight the Submissions segment when a poll adds a submission or changes its status.
-    fn observe_data(&mut self, cx: &mut Context<Self>) {
-        let Some(data) = self.queries.read(cx).owned(cx).data else { return };
-        let signatures: Vec<(i64, OwnedSubmissionStatus)> = data.submissions.iter().map(|s| (s.id, s.status)).collect();
-        let Some(previous) = self.previous.replace(signatures) else { return };
-        let current = self.previous.as_deref().unwrap_or_default();
-        if current.iter().all(|sig| previous.contains(sig)) {
-            return;
-        }
-        self.highlight_submissions = true;
-        self.highlight_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(HIGHLIGHT_TIMEOUT).await;
-            let _ = this.update(cx, |this, cx| {
-                this.highlight_submissions = false;
-                this.highlight_task = None;
-                cx.notify();
-            });
-        }));
+        cx.observe(&queries, |_, _, cx| cx.notify()).detach();
+        Self { page: page.downgrade(), queries, show_spinner: false }
     }
 
     fn handle_refresh(&mut self, cx: &mut Context<Self>) {
@@ -132,13 +62,6 @@ impl DeveloperToolbar {
             });
         })
         .detach();
-    }
-
-    fn select_scope(&mut self, scope: DeveloperScope, cx: &mut Context<Self>) {
-        self.highlight_task = None;
-        self.highlight_submissions = false;
-        let _ = self.page.update(cx, |page, cx| page.change_scope(scope, cx));
-        cx.notify();
     }
 
     fn render_form_breadcrumb(&self, left_inset: f32, busy: bool, is_update: bool, t: &Tokens) -> gpui_kit::AnyElement {
@@ -212,12 +135,9 @@ impl Render for DeveloperToolbar {
 
         let owned = self.queries.read(cx).owned(cx);
         let Some(data) = owned.data else { return div().into_any_element() };
-        let scope = self.page.upgrade().map(|p| p.read(cx).scope).unwrap_or(DeveloperScope::All);
-        let addons_count = data.addons.len();
-        let visible_submissions = data.standalone_submissions().len();
+        let breadcrumb = self.page.upgrade().and_then(|p| p.read(cx).breadcrumb(&data));
         let failed = owned.last_attempt_failed;
         let busy = self.show_spinner;
-        let highlight_sub = self.highlight_submissions && scope != DeveloperScope::Submissions;
 
         let refresh_tip = if failed { "Refresh failed — click to retry" } else { "Refresh" };
         let (refresh_border, refresh_bg, refresh_fg, refresh_hover_bg, refresh_hover_fg) = if failed {
@@ -288,6 +208,80 @@ impl Render for DeveloperToolbar {
             .child("New addon")
             .test_support();
 
+        let page_for_back = self.page.clone();
+        let primary = t.primary;
+        let back_hover_bg = alpha(t.primary, 0.2);
+        let crumb = div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .gap(px(7.0))
+            .min_w_0()
+            .overflow_hidden()
+            .text_xs_tw()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.primary)
+                    .child(Icon::new(icons::CODE_XML).size(px(13.0)))
+                    .child("Developer"),
+            )
+            .when_some(breadcrumb, |d, trail| match trail {
+                Breadcrumb::Leaf(label) => d
+                    .child(div().flex_none().text_color(alpha(t.muted_foreground, 0.45)).child("/"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_shrink(1.0)
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.muted_foreground)
+                            .child(label),
+                    ),
+                Breadcrumb::SubmissionOf { parent, parent_label, leaf } => d
+                    .child(div().flex_none().text_color(alpha(t.muted_foreground, 0.45)).child("/"))
+                    .child(
+                        div()
+                            .id("submission-back")
+                            .no_drag()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .min_w_0()
+                            .flex_shrink(1.0)
+                            .max_w(px(180.0))
+                            .overflow_hidden()
+                            .rounded(radius::MD)
+                            .border_1()
+                            .border_color(alpha(t.primary, 0.28))
+                            .bg(alpha(t.primary, 0.1))
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.foreground)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(back_hover_bg).text_color(primary))
+                            .on_click(move |_, _, cx| {
+                                let _ = page_for_back.update(cx, |p, cx| p.set_selection(Some(parent.clone()), cx));
+                            })
+                            .child(Icon::new(icons::ARROW_LEFT).size(px(12.0)).flex_none())
+                            .child(div().min_w_0().flex_shrink(1.0).truncate().child(parent_label))
+                            .test_support(),
+                    )
+                    .child(div().flex_none().text_color(alpha(t.muted_foreground, 0.45)).child("/"))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.muted_foreground)
+                            .child(leaf),
+                    ),
+            });
+
         div()
             .flex()
             .w_full()
@@ -302,39 +296,7 @@ impl Render for DeveloperToolbar {
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(
-                        div()
-                            .id("dev-scope")
-                            .no_drag()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .h(px(28.0))
-                            .child(scope_segment(
-                                DeveloperScope::All,
-                                None,
-                                scope == DeveloperScope::All,
-                                false,
-                                &t,
-                                cx,
-                            ))
-                            .child(scope_segment(
-                                DeveloperScope::Addons,
-                                Some(addons_count),
-                                scope == DeveloperScope::Addons,
-                                false,
-                                &t,
-                                cx,
-                            ))
-                            .child(scope_segment(
-                                DeveloperScope::Submissions,
-                                Some(visible_submissions),
-                                scope == DeveloperScope::Submissions,
-                                highlight_sub,
-                                &t,
-                                cx,
-                            )),
-                    )
+                    .child(crumb)
                     .child(
                         div()
                             .no_drag()
@@ -348,62 +310,4 @@ impl Render for DeveloperToolbar {
             )
             .into_any_element()
     }
-}
-
-/// One segment of the joined `All | Addons | Submissions` scope switcher. Each segment owns its own border and outer
-/// corner radii so hover and active fills clip cleanly against the GPU rounded border.
-fn scope_segment(
-    target: DeveloperScope,
-    count: Option<usize>,
-    active: bool,
-    highlighted: bool,
-    t: &Tokens,
-    cx: &mut Context<DeveloperToolbar>,
-) -> impl IntoElement {
-    let first = target == DeveloperScope::All;
-    let last = target == DeveloperScope::Submissions;
-    let (bg, text, hover_bg, hover_text) = if active {
-        (alpha(t.primary, 0.14), t.primary, alpha(t.primary, 0.2), t.primary)
-    } else if highlighted {
-        (alpha(t.primary, 0.1), t.primary, alpha(t.primary, 0.18), t.primary)
-    } else {
-        (alpha(t.muted, 0.35), t.muted_foreground, alpha(t.accent, 0.55), t.foreground)
-    };
-    let badge_bg = if active || highlighted { alpha(t.primary, 0.2) } else { alpha(t.foreground, 0.07) };
-    let badge_fg = if active || highlighted { t.primary } else { t.muted_foreground };
-
-    div()
-        .id(target.id())
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .h_full()
-        .px(px(10.0))
-        .border_1()
-        .border_color(alpha(t.border, 0.85))
-        .when(!first, |d| d.border_l_0())
-        .when(first, |d| d.rounded_tl(radius::MD).rounded_bl(radius::MD))
-        .when(last, |d| d.rounded_tr(radius::MD).rounded_br(radius::MD))
-        .bg(bg)
-        .text_xs_tw()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(text)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg).text_color(hover_text))
-        .on_click(cx.listener(move |this, _, _, cx| this.select_scope(target, cx)))
-        .child(target.label())
-        .when_some(count, |d, n| {
-            d.child(
-                div()
-                    .px(px(5.0))
-                    .py(px(1.0))
-                    .rounded(radius::SM)
-                    .bg(badge_bg)
-                    .text_size(px(10.0))
-                    .line_height(px(12.0))
-                    .text_color(badge_fg)
-                    .child(count_label(n)),
-            )
-        })
-        .test_support()
 }

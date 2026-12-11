@@ -12,6 +12,7 @@ use std::{cell::RefCell, collections::HashSet, hash::Hash, rc::Rc, sync::Arc, ti
 use cam_core::api::ApiError;
 use cam_core::api::developer::{self, types::*};
 use cam_ui::toast;
+use chrono::{DateTime, Utc};
 use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, Task};
 
 use super::owned::{self, OwnedAddonsData};
@@ -81,6 +82,8 @@ pub struct DevQueries {
     owned: Entity<OwnedQuery>,
     /// The last list [`Self::owned`] built, with the sources and catalog it was built from.
     owned_data: RefCell<Option<OwnedData>>,
+    /// Timestamp of the most recent successful owned-addons sync.
+    last_synced_at: RefCell<Option<DateTime<Utc>>>,
     touched: Touched,
     _subs: Vec<Subscription>,
 }
@@ -232,6 +235,7 @@ impl DevQueries {
             stats,
             owned,
             owned_data: RefCell::default(),
+            last_synced_at: RefCell::default(),
             touched: Touched::default(),
             _subs: subs,
         }
@@ -338,8 +342,17 @@ impl DevQueries {
         }
         let manifests = catalog.as_deref().map(Catalog::addons).unwrap_or_default();
         let data = Rc::new(owned::sources_to_owned(sources, manifests));
+        let sources_changed = cached.as_ref().is_none_or(|c| !Arc::ptr_eq(&c.sources, sources));
+        if sources_changed {
+            *self.last_synced_at.borrow_mut() = Some(cam_core::clock::now());
+        }
         *cached = Some(OwnedData { sources: sources.clone(), catalog, data: data.clone() });
         data
+    }
+
+    /// Timestamp of the last successful owned-addons sync.
+    pub fn last_synced_at(&self) -> Option<DateTime<Utc>> {
+        *self.last_synced_at.borrow()
     }
 
     /// Fetches the owner's list (page open, 60 s poll) unless a fetch is running, and the catalog that adds details to

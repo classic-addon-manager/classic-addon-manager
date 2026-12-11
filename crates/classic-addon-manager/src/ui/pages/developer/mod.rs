@@ -1,5 +1,5 @@
-//! Developer workspace: the user's published addons and submissions in a grouped list, a detail pane for the selected
-//! entry, and the form for publishing a new addon.
+//! Developer workspace: urgency-sorted master rail (`Needs action` then `Published`) with inline filter and portfolio
+//! footer, an editorial detail pane for the selected entry, and the form for publishing a new addon.
 mod bits;
 mod cta;
 mod details;
@@ -14,6 +14,7 @@ mod owned;
 mod publish_form;
 mod queries;
 mod review_status;
+mod review_tracker;
 mod sign_in_gate;
 mod statistics;
 mod submission_details;
@@ -22,30 +23,32 @@ mod toolbar;
 use std::time::Duration;
 
 use cam_ui::{
-    components::{Button, ScrollArea},
+    components::{Button, Input, InputState, ScrollArea, on_input_change, text_input},
     icons,
-    theme::{TokensExt, TwText, alpha, radius},
+    theme::{TokensExt, Tw, TwText, alpha, radius, tw},
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    AnyView, AppContext as _, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AnyView, AppContext as _, Context, ElementId, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use self::{
     bits::loading_block,
     details::AddonDetails,
     host::Host,
-    owned::{OwnedAddonsData, OwnedSubmission},
+    owned::{OwnedAddon, OwnedAddonsData, OwnedSubmission, OwnedSubmissionStatus, ReviewOutcome, latest_review},
     publish_form::{PublishAddonForm, PublishFormEvent},
     queries::DevQueries,
     submission_details::SubmissionDetails,
-    toolbar::{DeveloperScope, DeveloperToolbar},
+    toolbar::DeveloperToolbar,
 };
 use crate::{
     state,
     ui::{
-        addon_icon::{AddonIcon, addon_icon_url},
+        addon_icon::{AddonIcon, AddonIconSize, addon_icon_url, addon_initials},
         shell::titlebar,
     },
 };
@@ -56,9 +59,17 @@ enum View {
     Form,
 }
 
+/// Breadcrumb trail after `</> Developer` in the title bar.
+pub(crate) enum Breadcrumb {
+    /// A top-level selection: `</> Developer / <label>`.
+    Leaf(SharedString),
+    /// A submission belonging to a published addon: `</> Developer / <- <parent> / Submission #<id>`.
+    SubmissionOf { parent: Selection, parent_label: SharedString, leaf: SharedString },
+}
+
 /// The list entry the detail pane shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Selection {
+pub(crate) enum Selection {
     /// A published addon, by name.
     Addon(String),
     Submission(i64),
@@ -100,7 +111,8 @@ impl Detail {
 pub struct DeveloperPage {
     view: View,
     selection: Option<Selection>,
-    pub(crate) scope: DeveloperScope,
+    filter_input: Entity<InputState>,
+    filter_query: String,
     /// Last observed Discord id (empty while signed out), used to react once per sign-in/sign-out transition.
     auth_id: String,
     queries: Entity<DevQueries>,
@@ -113,7 +125,7 @@ pub struct DeveloperPage {
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 impl DeveloperPage {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let queries = DevQueries::global(cx);
         let auth_id = state::user(cx).read(cx).user.discord_id.clone();
         queries.update(cx, |q, cx| {
@@ -121,6 +133,11 @@ impl DeveloperPage {
             if !auth_id.is_empty() {
                 q.fetch_owned(cx);
             }
+        });
+        let filter_input = text_input(window, cx, "Filter addons...");
+        on_input_change(&filter_input, window, cx, |this, text, _, cx| {
+            this.filter_query = text.to_string();
+            cx.notify();
         });
         let page = cx.entity();
         let toolbar = {
@@ -155,7 +172,8 @@ impl DeveloperPage {
         let mut this = Self {
             view: View::List,
             selection: None,
-            scope: DeveloperScope::All,
+            filter_input,
+            filter_query: String::new(),
             auth_id,
             queries,
             toolbar,
@@ -178,7 +196,7 @@ impl DeveloperPage {
         self.auth_id = current_id.clone();
         self.view = View::List;
         self.selection = None;
-        self.scope = DeveloperScope::All;
+        self.filter_query.clear();
         self.publish_form = None;
         self.detail = None;
         if !self.auth_id.is_empty() {
@@ -219,6 +237,42 @@ impl DeveloperPage {
         self.publish_form.as_ref().is_some_and(|f| f.read(cx).is_resuming(cx))
     }
 
+    /// Breadcrumb trail for the currently selected addon or submission.
+    pub(crate) fn breadcrumb(&self, data: &OwnedAddonsData) -> Option<Breadcrumb> {
+        let selected = self.resolved_selection(data)?;
+        match selected {
+            Selection::Addon(name) => {
+                data.addons.iter().find(|a| a.name == name).map(|a| Breadcrumb::Leaf(a.alias.clone().into()))
+            }
+            Selection::Submission(id) => data.submissions.iter().find(|s| s.id == id).map(|s| {
+                if let Some((parent, parent_label)) = back_to(data, s) {
+                    Breadcrumb::SubmissionOf {
+                        parent,
+                        parent_label: parent_label.into(),
+                        leaf: format!("Submission #{}", s.id).into(),
+                    }
+                } else {
+                    Breadcrumb::Leaf(format!("{} · #{}", s.name, s.id).into())
+                }
+            }),
+        }
+    }
+
+    fn resolved_selection(&self, data: &OwnedAddonsData) -> Option<Selection> {
+        let standalone = data.standalone_submissions();
+        let fallback = standalone
+            .first()
+            .map(|s| Selection::Submission(s.id))
+            .or_else(|| data.addons.first().map(|a| Selection::Addon(a.name.clone())));
+        self.selection
+            .clone()
+            .filter(|s| match s {
+                Selection::Addon(name) => data.addons.iter().any(|a| &a.name == name),
+                Selection::Submission(id) => data.submissions.iter().any(|sub| sub.id == *id),
+            })
+            .or(fallback)
+    }
+
     pub(crate) fn request_close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(form) = self.publish_form.clone() {
             form.update(cx, |f, cx| f.handle_back(window, cx));
@@ -227,14 +281,8 @@ impl DeveloperPage {
         }
     }
 
-    fn set_selection(&mut self, selection: Option<Selection>, cx: &mut Context<Self>) {
+    pub(crate) fn set_selection(&mut self, selection: Option<Selection>, cx: &mut Context<Self>) {
         self.selection = selection;
-        cx.notify();
-    }
-
-    pub(crate) fn change_scope(&mut self, scope: DeveloperScope, cx: &mut Context<Self>) {
-        self.scope = scope;
-        self.selection = None;
         cx.notify();
     }
 
@@ -315,6 +363,7 @@ impl Render for DeveloperPage {
                 .child(
                     div()
                         .flex()
+                        .flex_1()
                         .flex_col()
                         .items_center()
                         .justify_center()
@@ -352,23 +401,16 @@ impl Render for DeveloperPage {
 }
 
 impl DeveloperPage {
-    /// Grouped list on the left, selected detail on the right.
+    /// Master rail on the left (`Needs action` then `Published`), editorial detail canvas on the right.
     fn workspace(
         &mut self,
         data: &OwnedAddonsData,
         _window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
+    ) -> AnyElement {
         let t = cx.tokens();
-        let visible_submissions = data.standalone_submissions();
-        let fallback = match self.scope {
-            DeveloperScope::Addons => data.addons.first().map(|a| Selection::Addon(a.name.clone())),
-            DeveloperScope::Submissions => visible_submissions.first().map(|s| Selection::Submission(s.id)),
-            DeveloperScope::All => visible_submissions
-                .first()
-                .map(|s| Selection::Submission(s.id))
-                .or_else(|| data.addons.first().map(|a| Selection::Addon(a.name.clone()))),
-        };
+        let Some(selected) = self.resolved_selection(data) else { return div().into_any_element() };
+
         let addon_of = |selection: &Selection| match selection {
             Selection::Addon(name) => data.addons.iter().find(|a| &a.name == name),
             Selection::Submission(_) => None,
@@ -377,10 +419,6 @@ impl DeveloperPage {
             Selection::Submission(id) => data.submissions.iter().find(|s| s.id == *id),
             Selection::Addon(_) => None,
         };
-        // Polling may remove a submission after publication, fall back without retaining an old form.
-        let selected =
-            self.selection.clone().filter(|s| addon_of(s).is_some() || submission_of(s).is_some()).or(fallback);
-        let Some(selected) = selected else { return div().into_any_element() };
 
         let host = self.host(cx);
         let selected_addon = addon_of(&selected);
@@ -396,61 +434,140 @@ impl DeveloperPage {
                 let view = cx.new(|cx| AddonDetails::new(addon, url, host, cx));
                 self.detail = Some(Detail::Addon(name, view));
             } else if let Some(submission) = selected_submission {
-                let back_to = back_to(data, submission);
                 let (submission, host) = (submission.clone(), host.clone());
                 let id = submission.id;
-                let view = cx.new(|cx| SubmissionDetails::new(submission, back_to, host, cx));
+                let view = cx.new(|cx| SubmissionDetails::new(submission, host, cx));
                 self.detail = Some(Detail::Submission(id, view));
             }
         } else if let Some(detail) = &self.detail {
             match (detail, selected_addon, selected_submission) {
                 (Detail::Addon(_, view), Some(addon), _) => {
                     let (addon, url) = (addon.clone(), data.webhook_install_url.clone());
-                    view.update(cx, |v, _| v.set_props(addon, url));
+                    view.update(cx, |v, cx| v.set_props(addon, url, cx));
                 }
                 (Detail::Submission(_, view), _, Some(submission)) => {
-                    let back = back_to(data, submission);
                     let submission = submission.clone();
-                    view.update(cx, |v, _| v.set_props(submission, back));
+                    view.update(cx, |v, _| v.set_props(submission));
                 }
                 _ => {}
             }
         }
 
-        let show_submissions = self.scope != DeveloperScope::Addons && !visible_submissions.is_empty();
-        let show_published = self.scope != DeveloperScope::Submissions && !data.addons.is_empty();
-        let mut groups = div().flex().flex_col().gap(px(24.0)).p(px(12.0));
-        if show_submissions {
+        let needle = self.filter_query.trim().to_lowercase();
+        let filtered_submissions: Vec<&OwnedSubmission> = data
+            .standalone_submissions()
+            .iter()
+            .filter(|s| needle.is_empty() || s.name.to_lowercase().contains(&needle))
+            .collect();
+        let filtered_addons: Vec<&OwnedAddon> = data
+            .addons
+            .iter()
+            .filter(|a| {
+                needle.is_empty()
+                    || a.alias.to_lowercase().contains(&needle)
+                    || a.name.to_lowercase().contains(&needle)
+            })
+            .collect();
+
+        let mut groups = div().flex().flex_col().gap(px(16.0)).px(px(10.0)).py(px(8.0));
+        if !filtered_submissions.is_empty() {
+            let has_rejected = filtered_submissions.iter().any(|s| s.status == OwnedSubmissionStatus::Rejected);
             groups = groups.child(group_section(
-                "Submissions",
-                visible_submissions.len(),
-                visible_submissions.iter().map(|s| list_row_submission(s, &selected, cx)).collect(),
+                "Needs action",
+                filtered_submissions.len(),
+                has_rejected,
+                filtered_submissions.iter().map(|s| list_row_submission(s, &selected, cx)).collect(),
                 cx,
             ));
         }
-        if show_published {
+        if !filtered_addons.is_empty() {
             groups = groups.child(group_section(
                 "Published",
-                data.addons.len(),
-                data.addons.iter().map(|a| list_row_addon(a, &selected, cx)).collect(),
+                filtered_addons.len(),
+                false,
+                filtered_addons.iter().map(|a| list_row_addon(a, &selected, cx)).collect(),
                 cx,
             ));
         }
+        if filtered_submissions.is_empty() && filtered_addons.is_empty() {
+            groups = groups.child(
+                div()
+                    .py(px(24.0))
+                    .text_center()
+                    .text_xs_tw()
+                    .text_color(t.muted_foreground)
+                    .child("No matching addons"),
+            );
+        }
+
+        let total_downloads: i64 = data.addons.iter().map(|a| a.downloads).sum();
+        let sync_label = match self.queries.read(cx).last_synced_at() {
+            Some(at) => format!("Synced {}", fmt::local_clock(&at)),
+            None => format!("{} published", data.addons.len()),
+        };
+
+        let rail = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .w(px(224.0))
+            .h_full()
+            .min_h_0()
+            .border_r_1()
+            .border_color(t.border)
+            .bg(alpha(t.card, 0.25))
+            .child(
+                div().flex_none().px(px(10.0)).pt(px(10.0)).pb(px(4.0)).child(
+                    Input::search(&self.filter_input)
+                        .h(px(30.0))
+                        .pl(px(34.0))
+                        .pr(px(10.0))
+                        .text_xs_tw()
+                        .cleanable(true),
+                ),
+            )
+            .child(ScrollArea::new("dev-list-scroll").flex_1().min_h_0().child(groups))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .text_px_tw(11.0)
+                    .text_color(t.muted_foreground)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .min_w_0()
+                            .truncate()
+                            .child(Icon::new(icons::REFRESH_CW).size(px(11.0)).flex_none())
+                            .child(sync_label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(4.0))
+                            .font_mono_tw()
+                            .text_color(alpha(t.foreground, 0.8))
+                            .child(Icon::new(icons::DOWNLOAD).size(px(11.0)).text_color(t.muted_foreground))
+                            .child(fmt::number(total_downloads)),
+                    ),
+            );
 
         div()
             .flex()
             .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(220.0))
-                    .h_full()
-                    .min_h_0()
-                    .border_r_1()
-                    .border_color(t.border)
-                    .child(ScrollArea::new("dev-list-scroll").size_full().child(groups)),
-            )
+            .child(rail)
             .child(div().flex_1().min_w_0().min_h_0().h_full().children(self.detail.as_ref().map(|d| d.view())))
             .into_any_element()
     }
@@ -464,102 +581,235 @@ fn back_to(data: &OwnedAddonsData, submission: &OwnedSubmission) -> Option<(Sele
 fn group_section(
     title: &'static str,
     count: usize,
-    rows: Vec<gpui_kit::AnyElement>,
+    urgent: bool,
+    rows: Vec<AnyElement>,
     cx: &Context<DeveloperPage>,
 ) -> impl IntoElement {
     let t = cx.tokens();
+    let label_color = if urgent { alpha(t.destructive, 0.85) } else { alpha(t.muted_foreground, 0.75) };
     div()
         .child(
             div()
-                .mb(px(8.0))
+                .mb(px(6.0))
                 .flex()
+                .items_center()
                 .justify_between()
-                .px(px(8.0))
-                .text_xs_tw()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.muted_foreground)
-                .child(title)
-                .child(count.to_string()),
+                .px(px(6.0))
+                .text_px_tw(10.5)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(label_color)
+                .child(title.to_uppercase())
+                .child(div().font_mono_tw().child(count.to_string())),
         )
-        .child(div().flex().flex_col().gap(px(4.0)).children(rows))
+        .child(div().flex().flex_col().gap(px(3.0)).children(rows))
 }
 
-fn list_row(
+fn avatar_with_dot(avatar: AnyElement, dot_color: Hsla, ring_color: Hsla) -> AnyElement {
+    div()
+        .relative()
+        .flex_none()
+        .child(avatar)
+        .child(
+            div()
+                .absolute()
+                .right(px(-2.0))
+                .bottom(px(-2.0))
+                .size(px(9.0))
+                .rounded_full()
+                .border_2()
+                .border_color(ring_color)
+                .bg(dot_color),
+        )
+        .into_any_element()
+}
+
+fn micro_tag(label: &'static str, t: &cam_ui::theme::Tokens) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .rounded(radius::DEFAULT)
+        .bg(alpha(t.foreground, 0.08))
+        .px(px(4.0))
+        .py(px(2.0))
+        .text_px_tw(9.5)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.muted_foreground)
+        .child(label)
+}
+
+struct RailRow {
     selection: Selection,
-    selected: &Selection,
-    leading: gpui_kit::AnyElement,
+    accent: Hsla,
+    leading: AnyElement,
     title: String,
-    subtitle: String,
-    subtitle_color: gpui_kit::Hsla,
-    cx: &Context<DeveloperPage>,
-) -> gpui_kit::AnyElement {
+    badge: Option<&'static str>,
+    subtitle: AnyElement,
+    trailing: Option<AnyElement>,
+}
+
+fn list_row(row: RailRow, selected: &Selection, cx: &Context<DeveloperPage>) -> AnyElement {
+    let RailRow { selection, accent, leading, title, badge, subtitle, trailing } = row;
     let t = cx.tokens();
     let is_selected = &selection == selected;
     div()
         .id(selection.element_id())
+        .relative()
         .flex()
         .w_full()
         .items_center()
-        .gap(px(12.0))
+        .gap(px(10.0))
         .rounded(radius::LG)
         .border_1()
-        .border_color(if is_selected { alpha(t.primary, 0.2) } else { gpui_kit::transparent_black() })
-        .when(is_selected, |d| d.bg(alpha(t.primary, 0.1)))
+        .border_color(if is_selected { alpha(accent, 0.26) } else { gpui_kit::transparent_black() })
+        .when(is_selected, |d| d.bg(alpha(accent, 0.1)))
         .px(px(8.0))
-        .py(px(12.0))
+        .py(px(8.0))
         .cursor_pointer()
-        .when(!is_selected, |d| d.hover(|s| s.bg(alpha(t.muted, 0.5))))
+        .when(!is_selected, |d| d.hover(|s| s.bg(alpha(t.muted, 0.45))))
+        .when(is_selected, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(-1.0))
+                    .top(px(9.0))
+                    .bottom(px(9.0))
+                    .w(px(3.0))
+                    .rounded_tr(px(3.0))
+                    .rounded_br(px(3.0))
+                    .bg(accent),
+            )
+        })
         .child(leading)
         .child(
             div()
+                .flex_1()
                 .min_w_0()
-                .child(div().truncate().text_sm_tw().font_weight(FontWeight::MEDIUM).child(title))
-                .child(div().mt(px(4.0)).text_xs_tw().text_color(subtitle_color).child(subtitle)),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .min_w_0()
+                        .child(div().truncate().text_sm_tw().font_weight(FontWeight::MEDIUM).child(title))
+                        .when_some(badge, |d, b| d.child(micro_tag(b, &t))),
+                )
+                .child(
+                    div()
+                        .mt(px(2.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(subtitle)
+                        .children(trailing),
+                ),
         )
         .on_click(cx.listener(move |this, _, _, cx| this.set_selection(Some(selection.clone()), cx)))
+        .test_support()
         .into_any_element()
 }
 
-fn list_row_addon(
-    addon: &owned::OwnedAddon,
-    selected: &Selection,
-    cx: &Context<DeveloperPage>,
-) -> gpui_kit::AnyElement {
+fn list_row_addon(addon: &OwnedAddon, selected: &Selection, cx: &Context<DeveloperPage>) -> AnyElement {
     let t = cx.tokens();
     let icon_url = addon_icon_url(addon.icon.as_deref(), Some(&addon.repo), addon.branch.as_deref(), true);
-    let (subtitle, color) = if addon.public {
-        (format!("{} downloads", fmt::number(addon.downloads)), t.muted_foreground)
-    } else {
-        ("Not public yet".to_string(), t.primary)
+    let review = latest_review(&addon.review_history).map(|r| r.status);
+    let dot_color = match (addon.public, review) {
+        (_, Some(ReviewOutcome::Rejected)) => t.destructive,
+        (_, Some(ReviewOutcome::InReview)) => tw(Tw::Amber, 400),
+        (false, _) => t.primary,
+        (true, _) => tw(Tw::Emerald, 400),
     };
+    let leading = avatar_with_dot(
+        AddonIcon::new(addon.alias.clone(), icon_url).size(AddonIconSize::Sm).into_any_element(),
+        dot_color,
+        t.background,
+    );
+    let subtitle = match (addon.public, review) {
+        (_, Some(ReviewOutcome::InReview)) => div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .truncate()
+            .text_xs_tw()
+            .text_color(t.muted_foreground)
+            .child(fmt::number(addon.downloads))
+            .child("·")
+            .child(div().text_color(tw(Tw::Amber, 400)).child("in review"))
+            .into_any_element(),
+        (_, Some(ReviewOutcome::Rejected)) => div()
+            .truncate()
+            .text_xs_tw()
+            .text_color(t.destructive)
+            .child("Changes requested")
+            .into_any_element(),
+        (false, _) => div().truncate().text_xs_tw().text_color(t.primary).child("Not public yet").into_any_element(),
+        (true, _) => div()
+            .truncate()
+            .text_xs_tw()
+            .text_color(t.muted_foreground)
+            .child(format!("{} downloads", fmt::number(addon.downloads)))
+            .into_any_element(),
+    };
+    let zap = Icon::new(icons::ZAP)
+        .size(px(12.0))
+        .flex_none()
+        .text_color(if addon.webhook_enabled { t.primary } else { alpha(t.muted_foreground, 0.32) })
+        .into_any_element();
+
     list_row(
-        Selection::Addon(addon.name.clone()),
+        RailRow {
+            selection: Selection::Addon(addon.name.clone()),
+            accent: t.primary,
+            leading,
+            title: addon.alias.clone(),
+            badge: addon.library.then_some("Lib"),
+            subtitle,
+            trailing: Some(zap),
+        },
         selected,
-        AddonIcon::new(addon.alias.clone(), icon_url).into_any_element(),
-        addon.alias.clone(),
-        subtitle,
-        color,
         cx,
     )
 }
 
-fn list_row_submission(
-    submission: &OwnedSubmission,
-    selected: &Selection,
-    cx: &Context<DeveloperPage>,
-) -> gpui_kit::AnyElement {
+fn list_row_submission(submission: &OwnedSubmission, selected: &Selection, cx: &Context<DeveloperPage>) -> AnyElement {
     let t = cx.tokens();
-    let (text, color) = match submission.status {
-        owned::OwnedSubmissionStatus::Open => ("In review", t.primary),
-        owned::OwnedSubmissionStatus::Rejected => ("Changes requested", t.destructive),
+    let is_rejected = submission.status == OwnedSubmissionStatus::Rejected;
+    let accent = if is_rejected { t.destructive } else { tw(Tw::Amber, 400) };
+    let (text, color) = if is_rejected { ("Changes requested", t.destructive) } else { ("In review", tw(Tw::Amber, 400)) };
+    let initials = addon_initials(&submission.name).to_uppercase();
+    let tile = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(36.0))
+        .rounded(radius::LG)
+        .border_1()
+        .border_dashed()
+        .border_color(alpha(accent, 0.45))
+        .bg(alpha(accent, 0.08))
+        .text_xs_tw()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(accent)
+        .child(initials)
+        .into_any_element();
+    let leading = avatar_with_dot(tile, accent, t.background);
+    let badge = match submission.kind {
+        cam_core::api::developer::types::DeclarationKind::New => Some("New"),
+        cam_core::api::developer::types::DeclarationKind::Update => Some("Update"),
     };
+    let subtitle = div().truncate().text_xs_tw().text_color(color).child(text).into_any_element();
+
     list_row(
-        Selection::Submission(submission.id),
+        RailRow {
+            selection: Selection::Submission(submission.id),
+            accent,
+            leading,
+            title: submission.name.clone(),
+            badge,
+            subtitle,
+            trailing: None,
+        },
         selected,
-        Icon::new(icons::INBOX).size(px(20.0)).text_color(t.muted_foreground).flex_none().into_any_element(),
-        submission.name.clone(),
-        text.to_string(),
-        color,
         cx,
     )
 }
