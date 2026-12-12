@@ -219,7 +219,7 @@ impl RenderOnce for TitleBar {
                         .rounded(radius::MD)
                         .px(px(LOGO_PADDING_X))
                         .py(px(4.0))
-                        .child(img(images::LOGO_WIDE_2X).h(px(32.0)).w(px(LOGO_WIDTH))),
+                        .child(img(images::LOGO_WIDE).h(px(32.0)).w(px(LOGO_WIDTH))),
                 ),
             )
             // page toolbar slot
