@@ -79,12 +79,13 @@ fn backdrop_color() -> Hsla {
 ///
 /// Dialogs under the top one dim their own card (see [`open_layer`]).
 pub fn backdrop(window: &mut Window, cx: &mut App) -> Option<impl IntoElement> {
-    is_open(window, cx).then(|| fill_overlay(div().size_full().bg(backdrop_color())))
+    (is_open(window, cx) && STACK.with(|s| s.borrow().iter().any(|(_, dim)| *dim)))
+        .then(|| fill_overlay(div().size_full().bg(backdrop_color())))
 }
 
 thread_local! {
     /// Ids of the open dialogs, bottom to top, in the same order as gpui-kit's list.
-    static STACK: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static STACK: RefCell<Vec<(u64, bool)>> = const { RefCell::new(Vec::new()) };
     static NEXT_ID: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -93,24 +94,24 @@ thread_local! {
 struct StackEntry(u64);
 
 impl StackEntry {
-    fn push() -> Self {
+    fn push(dim: bool) -> Self {
         let id = NEXT_ID.with(|n| {
             let id = n.get();
             n.set(id + 1);
             id
         });
-        STACK.with(|s| s.borrow_mut().push(id));
+        STACK.with(|s| s.borrow_mut().push((id, dim)));
         Self(id)
     }
 
     fn is_topmost(&self) -> bool {
-        STACK.with(|s| s.borrow().last() == Some(&self.0))
+        STACK.with(|s| s.borrow().last().is_some_and(|&(id, _)| id == self.0))
     }
 }
 
 impl Drop for StackEntry {
     fn drop(&mut self) {
-        STACK.with(|s| s.borrow_mut().retain(|&id| id != self.0));
+        STACK.with(|s| s.borrow_mut().retain(|&(id, _)| id != self.0));
     }
 }
 
@@ -121,7 +122,17 @@ pub fn open_layer(
     cx: &mut App,
     build: impl Fn(Dialog, bool, &mut Window, &mut App) -> Dialog + 'static,
 ) -> DialogId {
-    let entry = StackEntry::push();
+    open_layer_with_backdrop(window, cx, true, build)
+}
+
+/// Pass false when the layer draws its own animated backdrop.
+pub(super) fn open_layer_with_backdrop(
+    window: &mut Window,
+    cx: &mut App,
+    dim: bool,
+    build: impl Fn(Dialog, bool, &mut Window, &mut App) -> Dialog + 'static,
+) -> DialogId {
+    let entry = StackEntry::push(dim);
     window.open_dialog(cx, move |dialog, window, cx| build(dialog, entry.is_topmost(), window, cx))
 }
 

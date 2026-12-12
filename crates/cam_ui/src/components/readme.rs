@@ -14,6 +14,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{IconNamed, StyledExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -947,6 +948,10 @@ fn image_el(im: &ImageFlow, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
         Some(Ok(data)) => {
             let ratio = ratio.unwrap_or(1.0);
             let id = ctx.next_id("img");
+            let zoom = (look.style == MarkdownStyle::Readme && im.link.is_none())
+                .then(|| window.use_keyed_state(id.clone(), cx, |_, _| Thumbnail::default()));
+            let hidden = zoom.as_ref().is_some_and(|state| state.read(cx).viewer.upgrade().is_some());
+            let view = ctx.view;
             let link = im.link.clone();
             let on_link = ctx.on_link.clone();
             let (src, alt, nat) = (im.src.clone(), im.alt.clone(), natural.unwrap_or((0.0, 0.0)));
@@ -958,10 +963,20 @@ fn image_el(im: &ImageFlow, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
                 .cursor_pointer()
                 .when_some(w, |d, w| d.w(px(w)))
                 .when_some(w_rel, |d, p| d.w(relative(p)))
-                .child(img(ImageSource::Render(data)).size_full())
+                .test_support()
+                .child(img(ImageSource::Render(data.clone())).size_full().when(hidden, |i| i.opacity(0.0)))
+                .when_some(zoom.clone(), |d, state| {
+                    d.child(
+                        gpui_kit::canvas(move |bounds, _, cx| state.read(cx).bounds.set(bounds), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    )
+                })
                 .on_click(move |_, window, cx| {
                     if let Some(link) = &link {
                         on_link(link, window, cx);
+                    } else if let Some(state) = &zoom {
+                        zoom_image(state.clone(), view, ImageSource::Render(data.clone()), alt.clone(), window, cx);
                     } else {
                         open_image_viewer(&src, &alt, nat, window, cx);
                     }
@@ -988,6 +1003,158 @@ fn image_el(im: &ImageFlow, ctx: &Ctx, window: &mut Window, cx: &mut App) -> Any
             d.into_any_element()
         }
     }
+}
+
+#[derive(Default)]
+struct Thumbnail {
+    bounds: Cell<gpui_kit::Bounds<gpui_kit::Pixels>>,
+    // The dialog owns this handle. Even a programmatic close releases the thumbnail.
+    viewer: std::rc::Weak<Cell<Option<super::dialog::DialogId>>>,
+}
+
+fn zoom_image(
+    state: Entity<Thumbnail>,
+    view: EntityId,
+    image: ImageSource,
+    alt: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use super::{dialog, floating::window_area};
+    use gpui_kit::component::dialog::DialogEntrance;
+    use gpui_kit::{anchored, ease_out_quint, hsla, transparent_black};
+
+    let viewer = Rc::new(Cell::new(None));
+    state.update(cx, |s, _| s.viewer = Rc::downgrade(&viewer));
+    cx.notify(view);
+
+    let opened = cx.background_executor().now();
+    let closing = Rc::new(Cell::new(None));
+
+    let dialog_id = viewer.clone();
+    let handle = dialog::open_layer_with_backdrop(window, cx, false, move |dialog, topmost, window, cx| {
+        let now = cx.background_executor().now();
+        let (start, from, to, duration) = match closing.get() {
+            Some((start, from)) => (start, from, 0.0, 0.20),
+            None => (opened, 0.0, 1.0, 0.25),
+        };
+        let time = if cx.reduce_motion() {
+            1.0
+        } else {
+            (now.saturating_duration_since(start).as_secs_f32() / duration).min(1.0)
+        };
+        let t = from + (to - from) * ease_out_quint()(time);
+
+        if time < 1.0 {
+            window.request_animation_frame();
+        } else if let (Some(_), Some(id)) = (closing.get(), dialog_id.get()) {
+            window.defer(cx, move |window, cx| {
+                dialog::close_by_id(window, cx, id);
+                cx.notify(view);
+            });
+        }
+        // An early dismissal reverses from the currently displayed frame.
+        let layer_view = window.current_view();
+        let dismiss = {
+            let closing = closing.clone();
+            let dialog_id = dialog_id.clone();
+            move |window: &mut Window, cx: &mut App| {
+                if cx.reduce_motion() {
+                    if let Some(id) = dialog_id.get() {
+                        dialog::close_by_id(window, cx, id);
+                        cx.notify(view);
+                    }
+                    return;
+                }
+                if closing.get().is_none() {
+                    closing.set(Some((cx.background_executor().now(), t)));
+                    cx.notify(layer_view);
+                }
+            }
+        };
+        let cancel = dismiss.clone();
+        let close = dismiss.clone();
+        let area = window_area(window);
+        let src = state.read(cx).bounds.get();
+        let scale = (area.size.width * 0.90 / src.size.width).min(area.size.height * 0.80 / src.size.height);
+        let factor = 1.0 + (scale - 1.0) * t;
+        let size = gpui_kit::size(src.size.width * factor, src.size.height * factor);
+        let origin = src.origin - area.origin;
+        let offset = gpui_kit::point(
+            origin.x * (1.0 - t) + (area.size.width - src.size.width * scale) * (0.5 * t),
+            origin.y * (1.0 - t) + (area.size.height - src.size.height * scale) * (0.5 * t),
+        );
+        let layer = div()
+            .id("image-viewer")
+            .test_support()
+            .relative()
+            .occlude()
+            .w(area.size.width)
+            .h(area.size.height)
+            .overflow_hidden()
+            .bg(hsla(0., 0., 0., 0.87 * t))
+            .on_click(move |_, window, cx| dismiss(window, cx))
+            .child(
+                div()
+                    .id("zoomed-image")
+                    .test_support()
+                    .absolute()
+                    .left(offset.x)
+                    .top(offset.y)
+                    .w(size.width)
+                    .h(size.height)
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(img(image.clone()).size_full()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(12.))
+                    .left(px(16.))
+                    .right(px(60.))
+                    .truncate()
+                    .text_sm_tw()
+                    .text_color(hsla(0., 0., 1., t))
+                    .child(alt.clone()),
+            )
+            .child(
+                div()
+                    .id("close-image")
+                    .test_support()
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(12.))
+                    .p(px(8.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .opacity(t)
+                    .hover(|s| s.bg(hsla(0., 0., 1., 0.15)))
+                    .on_click(move |_, window, cx| close(window, cx))
+                    .child(svg().path(icons::X.path()).size(px(18.)).text_color(hsla(0., 0., 1., 1.))),
+            );
+        // Keep the dialog for focus and Escape. Its body clips children, so paint the
+        // viewport-sized viewer above it, below toasts and any newer modal.
+        dialog
+            .entrance(DialogEntrance::None)
+            .width(px(0.))
+            .min_h(px(0.))
+            .h(px(0.))
+            .p_0()
+            .border_0()
+            .bg(transparent_black())
+            .close_button(false)
+            .on_ok(|_, _, _| false)
+            .on_cancel(move |_, window, cx| {
+                cancel(window, cx);
+                false
+            })
+            .child(gpui_kit::deferred(anchored().position(area.origin).child(layer)).with_priority(if topmost {
+                40
+            } else {
+                10
+            }))
+    });
+    viewer.set(Some(handle));
 }
 
 /// Full-size image viewer dialog, opened by clicking an image that is not a link. `natural` = (w, h) in px or
