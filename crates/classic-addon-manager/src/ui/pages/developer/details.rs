@@ -34,9 +34,12 @@ use super::{
         period_toggle, series_in_window, version_adoption_card,
     },
 };
-use crate::ui::{
-    addon_icon::{AddonIcon, AddonIconSize, addon_icon_url},
-    format::time_ago,
+use crate::{
+    state::{self, Load},
+    ui::{
+        addon_icon::{AddonIcon, AddonIconSize, addon_icon_url},
+        format::time_ago,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +84,8 @@ pub struct AddonDetails {
     review_view: Option<(AddonReview, Entity<ReviewStatus>)>,
     /// Submission whose values were requested for editing or diffing.
     pending_requested: Option<i64>,
+    /// README query key of the addon: its repo and branch.
+    readme_key: (String, String),
     scroll: ScrollHandle,
 }
 
@@ -103,6 +108,9 @@ impl AddonDetails {
             cx.notify();
         })
         .detach();
+        cx.observe(&state::queries::readme(cx), |_, _, cx| cx.notify()).detach();
+        let readme_key = Self::readme_key(&addon);
+        Self::ensure_readme(&readme_key, cx);
         Self {
             addon,
             webhook_install_url,
@@ -113,7 +121,19 @@ impl AddonDetails {
             statistics: None,
             review_view: None,
             pending_requested: pending_id,
+            readme_key,
             scroll: ScrollHandle::new(),
+        }
+    }
+
+    fn readme_key(addon: &OwnedAddon) -> (String, String) {
+        (addon.repo.clone(), addon.branch.clone().unwrap_or_default())
+    }
+
+    fn ensure_readme(key: &(String, String), cx: &mut Context<Self>) {
+        if !key.0.is_empty() {
+            let key = key.clone();
+            state::queries::readme(cx).update(cx, |q, cx| q.ensure(key, cx));
         }
     }
 
@@ -122,6 +142,11 @@ impl AddonDetails {
         self.addon = addon;
         self.webhook_install_url = webhook_install_url;
         self.sync_pending(cx);
+        let readme_key = Self::readme_key(&self.addon);
+        if readme_key != self.readme_key {
+            Self::ensure_readme(&readme_key, cx);
+            self.readme_key = readme_key;
+        }
     }
 
     fn source(&self) -> EditorSource {
@@ -695,11 +720,23 @@ impl AddonDetails {
         let has_tags = !display.tags.is_empty();
         let kofi = form.map(|f| text_of(&f.values, "kofi")).unwrap_or_default();
         let has_kofi = !kofi.trim().is_empty();
+        let (readme_repo, readme_branch) = &self.readme_key;
+        let (has_readme, readme_label, readme_missing) = if readme_repo.is_empty() {
+            (false, "No README", false)
+        } else {
+            match state::queries::readme(cx).read(cx).get(&self.readme_key) {
+                Load::Ready(Some(_)) => (true, "README present", false),
+                Load::Ready(None) => (false, "No README", true),
+                Load::Idle | Load::Pending => (false, "Checking README…", false),
+                Load::Failed(_) => (false, "README check failed", false),
+            }
+        };
 
         let done_count = usize::from(display.webhook_enabled)
             + usize::from(has_icon_and_desc)
             + usize::from(has_tags)
-            + usize::from(has_kofi);
+            + usize::from(has_kofi)
+            + usize::from(has_readme);
 
         let webhook_sub = if display.webhook_enabled {
             display
@@ -728,6 +765,12 @@ impl AddonDetails {
                 let _ = this.update(cx, |this, cx| this.start_edit(cx));
             })
         });
+        // Opens GitHub's new-file page with the name filled in, the README query keys an empty branch as `main`.
+        let readme_action = readme_missing.then(|| {
+            let branch = if readme_branch.is_empty() { "main" } else { readme_branch };
+            let create = format!("https://github.com/{readme_repo}/new/{branch}?filename=README.md");
+            health_action_link("health-readme", "Add", t, move |_, _, cx| cx.open_url(&create))
+        });
         let kofi_action = (!has_kofi).then(|| {
             let this = cx.entity().downgrade();
             health_action_link("health-kofi", "Add", t, move |_, _, cx| {
@@ -748,7 +791,7 @@ impl AddonDetails {
                             .font_mono_tw()
                             .text_px_tw(11.0)
                             .text_color(t.muted_foreground)
-                            .child(format!("{done_count} of 4")),
+                            .child(format!("{done_count} of 5")),
                     ),
             )
             .child(
@@ -783,7 +826,8 @@ impl AddonDetails {
                         "",
                         kofi_action,
                         t,
-                    )),
+                    ))
+                    .child(health_row(has_readme, readme_label, "", readme_action, t)),
             )
     }
 
