@@ -8,7 +8,9 @@ use cam_core::{
 use cam_ui::{
     components::{
         Button, ButtonSize, ButtonVariant, DialogDescription, DialogSpec, DialogTitle, Markdown, MarkdownStyle,
-        ScrollbarAxis, dialog, scrollbar_overlay,
+        ScrollbarAxis,
+        dialog::{self, DialogId},
+        scrollbar_overlay,
     },
     icons,
     theme::{TokensExt, TwText, alpha, blend, radius, shadow_lg_tinted},
@@ -102,6 +104,8 @@ pub struct UpdateDialog {
     notes_scroll: ScrollHandle,
     /// Notes of the release shown, see [`Self::sync_notes`].
     notes: ReleaseNotes,
+    /// The dialog this view is shown in, set once it opened.
+    dialog: Option<DialogId>,
 }
 
 /// Opens the update dialog for `addon` and its newer `release`. It can't be dismissed while the update runs.
@@ -109,15 +113,16 @@ pub fn open(addon: Addon, release: Release, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| UpdateDialog::new(addon, release, cx));
     let focus = view.read(cx).focus.clone();
     let running = view.clone();
-    dialog::open(
+    let id = dialog::open(
         window,
         cx,
         DialogSpec::new()
             .padded(false)
             .max_height_frac(0.85)
             .locked(move |cx| running.read(cx).phase.is_running())
-            .content_view(view),
+            .content_view(view.clone()),
     );
+    view.update(cx, |view, _| view.dialog = Some(id));
     window.defer(cx, move |window, cx| focus.focus(window, cx));
 }
 
@@ -138,6 +143,7 @@ impl UpdateDialog {
             focus: cx.focus_handle(),
             notes_scroll: ScrollHandle::new(),
             notes: ReleaseNotes::default(),
+            dialog: None,
         }
     }
 
@@ -185,7 +191,10 @@ impl UpdateDialog {
                     Some(failure) => this.set_phase(Phase::Failed(failure), cx),
                     None => {
                         this.set_phase(Phase::Idle, cx);
-                        dialog::close(window, cx);
+                        // Not `dialog::close`: a dialog may have opened above this one while the update ran.
+                        if let Some(id) = this.dialog {
+                            dialog::close_by_id(window, cx, id);
+                        }
                         toast::show(
                             cx,
                             toast::Toast::new(

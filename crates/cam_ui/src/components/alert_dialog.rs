@@ -7,8 +7,9 @@
 //!     .on_confirm(|window, cx| { /* runs, then the dialog closes */ }));
 //! alert_dialog::alert(window, cx, AlertSpec::new("Already open", "Close the other window first.").confirm_label("OK"));
 //! ```
-//! `.auto_close(false)`: the Action does not close the dialog (close it yourself with `dialog::close(window, cx)`,
-//! e.g. after an async job). `.content(|window, cx| element)` adds a body between description and footer.
+//! `.auto_close(false)`: the Action does not close the dialog. Close it yourself, after an async job with
+//! `dialog::close_by_id` and the id `confirm` / `alert` returned. `.content(|window, cx| element)` adds a body between
+//! description and footer.
 use std::rc::Rc;
 
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Pixels, SharedString, Window, px};
@@ -97,7 +98,7 @@ impl AlertSpec {
     }
 }
 
-fn open(window: &mut Window, cx: &mut App, spec: AlertSpec, show_cancel: bool) {
+fn open(window: &mut Window, cx: &mut App, spec: AlertSpec, show_cancel: bool) -> dialog::DialogId {
     let AlertSpec {
         title,
         description,
@@ -156,17 +157,17 @@ fn open(window: &mut Window, cx: &mut App, spec: AlertSpec, show_cancel: bool) {
                     }),
             )
     });
-    dialog::open(window, cx, dialog);
+    dialog::open(window, cx, dialog)
 }
 
 /// Confirmation dialog: Cancel + Action.
-pub fn confirm(window: &mut Window, cx: &mut App, spec: AlertSpec) {
-    open(window, cx, spec, true);
+pub fn confirm(window: &mut Window, cx: &mut App, spec: AlertSpec) -> dialog::DialogId {
+    open(window, cx, spec, true)
 }
 
 /// Information dialog: only the Action button (`AlertSpec::confirm_label`, e.g. "OK").
-pub fn alert(window: &mut Window, cx: &mut App, spec: AlertSpec) {
-    open(window, cx, spec, false);
+pub fn alert(window: &mut Window, cx: &mut App, spec: AlertSpec) -> dialog::DialogId {
+    open(window, cx, spec, false)
 }
 
 /// Small helper so the footer chain stays readable.

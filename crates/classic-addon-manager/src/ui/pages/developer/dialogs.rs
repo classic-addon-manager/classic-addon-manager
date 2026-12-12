@@ -7,7 +7,7 @@ use cam_ui::{
     components::{
         Button, ButtonVariant,
         alert_dialog::{self, AlertSpec},
-        dialog::{self, DialogFooter, DialogSpec},
+        dialog::{self, DialogFooter, DialogId, DialogSpec},
     },
     icons,
     toast::{self, Toast},
@@ -82,11 +82,13 @@ pub struct Withdrawal {
     host: Host,
     busy: bool,
     closed: bool,
+    /// The open confirmation dialog.
+    dialog: Option<DialogId>,
 }
 
 impl Withdrawal {
     pub fn new(kind: &'static WithdrawKind, host: Host) -> Self {
-        Self { kind, host, busy: false, closed: false }
+        Self { kind, host, busy: false, closed: false, dialog: None }
     }
 
     /// A withdraw request is running.
@@ -140,7 +142,8 @@ impl Withdrawal {
                             .on_click(move |_, window, cx| on_confirm(window, cx)),
                     )
             });
-        dialog::open(window, cx, dialog_spec);
+        let id = dialog::open(window, cx, dialog_spec);
+        this.update(cx, |this, _| this.dialog = Some(id));
     }
 
     fn run(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -167,7 +170,7 @@ impl Withdrawal {
         };
         match result {
             WithdrawResult::Withdrawn => {
-                dialog::close(window, cx);
+                self.close_dialog(window, cx);
                 toast::show(cx, Toast::new(kind.done_title, "The review is closed.").icon(icons::CHECK));
                 if kind.drops_submission {
                     self.host.drop_submission(id, cx);
@@ -176,12 +179,12 @@ impl Withdrawal {
                 }
             }
             WithdrawResult::NotOpen(_) => {
-                dialog::close(window, cx);
+                self.close_dialog(window, cx);
                 self.closed = true;
                 warn(cx, kind.not_open.into());
             }
             WithdrawResult::NotFound(message) => {
-                dialog::close(window, cx);
+                self.close_dialog(window, cx);
                 warn(cx, message);
                 if kind.drops_submission {
                     self.host.drop_submission(id, cx);
@@ -191,5 +194,12 @@ impl Withdrawal {
             WithdrawResult::Error(message) => return warn(cx, message),
         }
         self.host.refresh(cx).detach();
+    }
+
+    /// Closes the confirmation dialog, even when another dialog opened above it while the request ran.
+    fn close_dialog(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(id) = self.dialog.take() {
+            dialog::close_by_id(window, cx, id);
+        }
     }
 }

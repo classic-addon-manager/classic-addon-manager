@@ -66,15 +66,19 @@ impl Session {
 
         let mut driver = if pixels { Driver::pixels(Assets) } else { Driver::logic(Assets) };
         let http = FixtureHttpClient::new(routes.clone());
-        let window = driver.update(|cx| {
+        let opening = driver.update(|cx| {
             cam_ui::http_client::install_test_client(cx, http);
             init(cx, backend);
             set_app_version(cx, world::APP_VERSION);
             let mut options = window_options(Bounds { origin: point(px(0.0), px(0.0)), size: window_size() });
             options.show = false;
             options.focus = false;
-            open_window(options, cx).expect("open the app window")
+            open_window(options, cx)
         });
+        driver.run_until_parked();
+        let window = futures::FutureExt::now_or_never(opening)
+            .expect("the window opens once the app is parked")
+            .expect("open the app window");
         driver.set_content_size(window, window_size());
         let mut session = Self { driver, window, routes, _sandbox: sandbox, _lock: lock };
         session.stage().idle();

@@ -10,6 +10,7 @@ use cam_ui::toast;
 use cam_ui::{
     components::{
         alert_dialog::{self, AlertSpec},
+        dialog::DialogId,
         *,
     },
     icons,
@@ -94,6 +95,8 @@ pub struct TroubleshootingPage {
     has_result: bool,
     resetting: bool,
     uninstalling: bool,
+    /// The last recovery confirmation opened. Its job closes it by id: by then another dialog may be on top.
+    confirm_dialog: Option<DialogId>,
     _scan: Option<Task<()>>,
 }
 
@@ -111,6 +114,7 @@ impl TroubleshootingPage {
             has_result: false,
             resetting: false,
             uninstalling: false,
+            confirm_dialog: None,
             _scan: None,
         };
         this.scan(cx);
@@ -403,7 +407,7 @@ impl TroubleshootingPage {
 
     fn confirm_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        alert_dialog::confirm(
+        let id = alert_dialog::confirm(
             window,
             cx,
             AlertSpec::new(
@@ -414,16 +418,17 @@ impl TroubleshootingPage {
             .auto_close(false)
             .on_confirm(move |window, cx| {
                 let handle = window.window_handle();
-                on_reset(this.clone(), handle, true, cx);
+                on_reset(this.clone(), handle, cx);
             }),
         );
+        self.confirm_dialog = Some(id);
     }
 
     fn confirm_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let count = self.addons.read(cx).installed_addons.len();
         let noun = if count == 1 { "addon" } else { "addons" };
-        alert_dialog::confirm(
+        let id = alert_dialog::confirm(
             window,
             cx,
             AlertSpec::new(
@@ -441,6 +446,7 @@ impl TroubleshootingPage {
                 on_uninstall_all(this.clone(), handle, cx);
             }),
         );
+        self.confirm_dialog = Some(id);
     }
 
     fn recovery(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -553,20 +559,18 @@ impl TroubleshootingPage {
     }
 }
 
-fn close_dialog(handle: AnyWindowHandle, cx: &mut App) {
-    let _ = handle.update(cx, |_, window, cx| alert_dialog_close(window, cx));
+/// Closes the page's recovery confirmation (see [`TroubleshootingPage::confirm_dialog`]).
+fn close_confirm_dialog(this: &WeakEntity<TroubleshootingPage>, handle: AnyWindowHandle, cx: &mut App) {
+    let Ok(Some(id)) = this.update(cx, |page, _| page.confirm_dialog.take()) else { return };
+    let _ = handle.update(cx, |_, window, cx| cam_ui::components::dialog::close_by_id(window, cx, id));
 }
 
-fn alert_dialog_close(window: &mut Window, cx: &mut App) {
-    cam_ui::components::dialog::close(window, cx);
-}
-
-/// Resets the addon settings file and toasts the outcome. Closes the dialog after a success when `close_on_success`
-/// is set. Does nothing while a reset is already running.
-fn on_reset(this: WeakEntity<TroubleshootingPage>, handle: AnyWindowHandle, close_on_success: bool, cx: &mut App) {
+/// Resets the addon settings file and toasts the outcome. Closes the confirmation after a success. Does nothing while a
+/// reset is already running.
+fn on_reset(this: WeakEntity<TroubleshootingPage>, handle: AnyWindowHandle, cx: &mut App) {
     cx.spawn(async move |cx| {
-        if reset_settings(&this, cx).await == Some(true) && close_on_success {
-            cx.update(|cx| close_dialog(handle, cx));
+        if reset_settings(&this, cx).await == Some(true) {
+            cx.update(|cx| close_confirm_dialog(&this, handle, cx));
         }
     })
     .detach();
@@ -636,7 +640,7 @@ fn on_uninstall_all(this: WeakEntity<TroubleshootingPage>, handle: AnyWindowHand
                         )
                         .icon(icons::CHECK),
                     );
-                    close_dialog(handle, cx);
+                    close_confirm_dialog(&this, handle, cx);
                 });
                 // Reset the addon settings now that all addons are gone. The `uninstalling` flag stays set until the
                 // reset has finished. When a reset from its own button is still running, it is not started a second

@@ -14,7 +14,9 @@
 //! Custom layouts (remote addon / chat / update dialogs): `DialogSpec::new().padded(false).content_view(entity)`
 //! gives an empty card with no padding or gap, holding your own view. Size it with
 //! `.max_width / .min_width / .max_width_frac / .height / .max_height / .height_frac / .max_height_frac`.
-//! Close from anywhere with `dialog::close(window, cx)` (the topmost dialog). `ModalFrame` is the bare card chrome.
+//! Close from anywhere with `dialog::close(window, cx)` (the topmost dialog). Work that finishes later closes its own
+//! dialog with `dialog::close_by_id(window, cx, id)`, `id` being what `open` returned: by then another dialog may have
+//! opened on top. `ModalFrame` is the bare card chrome.
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -31,6 +33,8 @@ use gpui_kit::{
     transparent_black,
 };
 
+pub use gpui_kit::component::dialog::DialogId;
+
 use super::style_ext::StyleMergeExt as _;
 use super::{floating::window_area, scroll_area::fill_overlay};
 use crate::{
@@ -45,6 +49,11 @@ type LockFn = Rc<dyn Fn(&App) -> bool>;
 /// Closes the topmost dialog (`window.close_dialog(cx)`).
 pub fn close(window: &mut Window, cx: &mut App) {
     window.close_dialog(cx);
+}
+
+/// Closes the dialog `id`, wherever it is in the stack. Does nothing when it is already closed.
+pub fn close_by_id(window: &mut Window, cx: &mut App, id: DialogId) {
+    window.close_dialog_by_id(id, cx);
 }
 
 /// Closes every open dialog.
@@ -111,9 +120,9 @@ pub fn open_layer(
     window: &mut Window,
     cx: &mut App,
     build: impl Fn(Dialog, bool, &mut Window, &mut App) -> Dialog + 'static,
-) {
+) -> DialogId {
     let entry = StackEntry::push();
-    window.open_dialog(cx, move |dialog, window, cx| build(dialog, entry.is_topmost(), window, cx));
+    window.open_dialog(cx, move |dialog, window, cx| build(dialog, entry.is_topmost(), window, cx))
 }
 
 /// Dialog description for [`open`]. All closures are called on every frame while the dialog is open.
@@ -341,10 +350,10 @@ impl DialogSpec {
 }
 
 /// Opens a dialog. See the module docs.
-pub fn open(window: &mut Window, cx: &mut App, spec: DialogSpec) {
+pub fn open(window: &mut Window, cx: &mut App, spec: DialogSpec) -> DialogId {
     let focus = cx.focus_handle();
     let spec = Rc::new(spec);
-    open_layer(window, cx, move |dialog, topmost, window, cx| build(dialog, &spec, &focus, topmost, window, cx));
+    open_layer(window, cx, move |dialog, topmost, window, cx| build(dialog, &spec, &focus, topmost, window, cx))
 }
 
 /// Fills gpui-kit's `Dialog` shell. The shell only provides the layer (backdrop, focus, Escape, stacking). The visible

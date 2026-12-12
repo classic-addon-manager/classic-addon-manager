@@ -3,7 +3,10 @@ use std::{path::PathBuf, rc::Rc};
 
 use cam_core::api::developer;
 use cam_ui::{
-    components::{Button, ButtonSize, ButtonVariant, DialogFooter, DialogSpec, dialog},
+    components::{
+        Button, ButtonSize, ButtonVariant, DialogFooter, DialogSpec,
+        dialog::{self, DialogId},
+    },
     icons,
     theme::{TokensExt, TwText, alpha, radius},
 };
@@ -39,7 +42,7 @@ pub fn open(
     let on_saved: OnSaved = Rc::new(on_saved);
     let form = cx.new(|cx| IconPickerForm::new(current_icon_url, on_saved, cx));
     let saving = form.clone();
-    dialog::open(
+    let id = dialog::open(
         window,
         cx,
         DialogSpec::new()
@@ -48,8 +51,9 @@ pub fn open(
             .max_width(px(576.0))
             // X, Escape and overlay clicks are ignored while saving
             .locked(move |cx| saving.read(cx).saving)
-            .content_view(form),
+            .content_view(form.clone()),
     );
+    form.update(cx, |form, _| form.dialog = Some(id));
 }
 
 /// A validated, staged PNG.
@@ -88,6 +92,8 @@ struct IconPickerForm {
     session: u64,
     focus: FocusHandle,
     on_saved: OnSaved,
+    /// The dialog this form is shown in, set once it opened.
+    dialog: Option<DialogId>,
 }
 
 impl IconPickerForm {
@@ -102,6 +108,7 @@ impl IconPickerForm {
             session: 0,
             focus: cx.focus_handle(),
             on_saved,
+            dialog: None,
         }
     }
 
@@ -191,6 +198,7 @@ impl IconPickerForm {
         self.saving = true;
         cx.notify();
         let work = run_blocking(cx, move || developer::upload_icon(&path));
+        let dialog_id = self.dialog;
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let change = this
@@ -209,7 +217,10 @@ impl IconPickerForm {
                 .flatten();
             if let Some(change) = change {
                 let _ = cx.update(|window, cx| {
-                    dialog::close(window, cx);
+                    // Not `dialog::close`: a dialog may have opened above this one while the upload ran.
+                    if let Some(id) = dialog_id {
+                        dialog::close_by_id(window, cx, id);
+                    }
                     on_saved(change, window, cx);
                 });
             }

@@ -9,8 +9,8 @@ use std::sync::Arc;
 use cam_core::{Backend, ipc::Deeplink};
 use cam_ui::toast;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Pixels, Size, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowKind, WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Pixels, Size, Task, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowKind, WindowOptions, point, px, size,
 };
 
 pub use assets::Assets;
@@ -70,10 +70,10 @@ pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
     }
 }
 
-/// Opens the app window with the [`Shell`] in it.
-pub fn open_window(options: WindowOptions, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
-    let (window, _shell) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(window, cx)))?;
-    Ok(window)
+/// Opens the app window with the [`Shell`] in it. The window exists once the task resolves.
+pub fn open_window(options: WindowOptions, cx: &mut App) -> Task<anyhow::Result<AnyWindowHandle>> {
+    let opening = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(window, cx)));
+    cx.spawn(async move |_| Ok(opening.await?.0))
 }
 
 /// Deeplinks (received by the IPC server thread, or the addon link the app was launched with) are passed to the UI

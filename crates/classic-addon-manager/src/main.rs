@@ -56,23 +56,28 @@ fn main() {
     gpui_kit::application().with_assets(Assets).run(move |cx: &mut App| {
         init(cx, backend);
         let bounds = Bounds::centered(None, window_size(), cx);
-        let window = open_window(window_options(bounds), cx).expect("failed to open window");
-
-        forward_deeplinks(window, deeplink_rx, cx);
-        // Startup problems are shown in one in-app error dialog listing every one of them.
-        let items: Vec<_> = startup_errors
-            .into_iter()
-            .map(|e| {
-                let item = ErrorItem::new(e.title, e.message);
-                match e.details {
-                    Some(details) => item.details(details),
-                    None => item,
+        let opening = open_window(window_options(bounds), cx);
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("failed to open window");
+            cx.update(|cx| {
+                forward_deeplinks(window, deeplink_rx, cx);
+                // Startup problems are shown in one in-app error dialog listing every one of them.
+                let items: Vec<_> = startup_errors
+                    .into_iter()
+                    .map(|e| {
+                        let item = ErrorItem::new(e.title, e.message);
+                        match e.details {
+                            Some(details) => item.details(details),
+                            None => item,
+                        }
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    let _ = cx.update_window(window, |_, window, cx| error_dialog::open(window, cx, items));
                 }
             })
-            .collect();
-        if !items.is_empty() {
-            let _ = cx.update_window(window, |_, window, cx| error_dialog::open(window, cx, items));
-        }
+        })
+        .detach();
 
         cx.on_window_closed(move |cx, _window_id| {
             if cx.windows().is_empty() {
