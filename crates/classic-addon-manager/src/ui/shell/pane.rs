@@ -3,8 +3,8 @@
 //!
 //! gpui reuses a cached view's last frame until the view, or a view inside it, is notified. Pages and the rail notify
 //! themselves when their own state changes, but some of what they show comes from the app state the shell observes
-//! (user, preferences, addons, app info), which used to reach them because the shell rebuilt every page with itself.
-//! A pane observes the same state, so it is rebuilt whenever the shell would have rebuilt it for that reason.
+//! (user, preferences, addons), which used to reach them because the shell rebuilt every page with itself.
+//! Only the sidebar observes app info so download ticks leave cached pages alone.
 //!
 //! An icon a reused pane shows was drawn when the pane last rendered: [`icon_cache::pane_rendered`] keeps its pixels
 //! loaded until then.
@@ -28,7 +28,6 @@ impl Pane {
             cx.observe(&state::user(cx), |_, _, cx| cx.notify()).detach();
             cx.observe(&state::preferences(cx), |_, _, cx| cx.notify()).detach();
             cx.observe(&state::addons(cx), |_, _, cx| cx.notify()).detach();
-            cx.observe(&state::app_info(cx), |_, _, cx| cx.notify()).detach();
             Self { content, root }
         })
     }

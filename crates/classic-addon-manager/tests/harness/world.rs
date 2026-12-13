@@ -459,6 +459,7 @@ impl World {
             version,
             url: "https://example.invalid/classic-addon-manager.exe".to_owned(),
             checksum: "0".repeat(64),
+            ..Default::default()
         };
         let stable = self.app_update.clone().unwrap_or_else(|| APP_VERSION.to_owned());
         routes.insert("GET", "/latest_application_release", Reply::envelope(&app_release(stable)));

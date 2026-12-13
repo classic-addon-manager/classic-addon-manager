@@ -504,13 +504,13 @@ fn is_api_url(url: &str, api_url: &str) -> bool {
 
 /// GETs a file (10 minutes for the whole download). Redirects are followed here, one request per hop, so that only
 /// requests to the server carry the app headers: addon downloads redirect to the asset host, which must not see the
-/// session token.
-pub fn download(url: &str) -> Result<impl Read + Send + use<>, ApiError> {
+/// session token. Returns the final response body and its length, if known.
+pub fn download(url: &str) -> Result<(impl Read + Send + use<>, Option<u64>), ApiError> {
     download_from(url, api_url(), &auth::get_token())
 }
 
 /// [`download`] against the server at `api_url`, sending `token` to it.
-fn download_from(url: &str, api_url: &str, token: &str) -> Result<impl Read + Send + use<>, ApiError> {
+fn download_from(url: &str, api_url: &str, token: &str) -> Result<(impl Read + Send + use<>, Option<u64>), ApiError> {
     let accept = "application/octet-stream, */*";
     let deadline = std::time::Instant::now() + DOWNLOAD_TIMEOUT;
     let mut url = url::Url::parse(url).map_err(|e| ApiError::Network(format!("invalid URL {url}: {e}")))?;
@@ -529,7 +529,8 @@ fn download_from(url: &str, api_url: &str, token: &str) -> Result<impl Read + Se
         let mut resp = req.call().map_err(network)?;
         let status = resp.status();
         if status.is_success() {
-            return Ok(resp.into_body().into_reader());
+            let length = resp.body().content_length();
+            return Ok((resp.into_body().into_reader(), length));
         }
         let location = resp.headers().get("Location").and_then(|l| l.to_str().ok());
         match location {
@@ -651,10 +652,9 @@ mod tests {
         let assets = serve(assets, vec![redirect(&format!("{api_base}/back"))]);
 
         let mut body = String::new();
-        download_from(&format!("{api_base}/addon/x/download"), &api_base, "secret")
-            .unwrap()
-            .read_to_string(&mut body)
-            .unwrap();
+        let (mut reader, length) = download_from(&format!("{api_base}/addon/x/download"), &api_base, "secret").unwrap();
+        assert_eq!(length, Some(4));
+        reader.read_to_string(&mut body).unwrap();
         assert_eq!(body, "zip!");
 
         let api = api.join().unwrap();

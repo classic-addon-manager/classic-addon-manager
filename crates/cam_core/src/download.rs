@@ -26,9 +26,9 @@ pub struct ExpectedDownload<'a> {
     pub size: u64,
 }
 
-/// Downloads `url` to `path` through a `.part` temp file next to it, so an existing target survives failures.
-pub fn download_file(url: &str, path: impl AsRef<Path>) -> Result<()> {
-    download(url, path.as_ref(), None, &mut |_| {})
+/// Downloads through a .part file. Reports received bytes and the response length when known.
+pub fn download_file(url: &str, path: impl AsRef<Path>, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<()> {
+    download(url, path.as_ref(), None, progress)
 }
 
 /// Like [`download_file`], but keeps the file only if it is exactly `expected.size` bytes with SHA-256
@@ -40,11 +40,16 @@ pub fn download_verified(
     expected: &ExpectedDownload,
     progress: &mut dyn FnMut(u64),
 ) -> Result<()> {
-    download(url, path.as_ref(), Some(expected), progress)
+    download(url, path.as_ref(), Some(expected), &mut |n, _| progress(n))
 }
 
-fn download(url: &str, path: &Path, expected: Option<&ExpectedDownload>, progress: &mut dyn FnMut(u64)) -> Result<()> {
-    let mut reader = api::download(url).with_context(|| format!("downloading {url}"))?;
+fn download(
+    url: &str,
+    path: &Path,
+    expected: Option<&ExpectedDownload>,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<()> {
+    let (mut reader, total) = api::download(url).with_context(|| format!("downloading {url}"))?;
 
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let prefix = format!("{}.", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
@@ -55,7 +60,7 @@ fn download(url: &str, path: &Path, expected: Option<&ExpectedDownload>, progres
         .tempfile_in(dir)
         .with_context(|| format!("creating a temporary file in {}", dir.display()))?;
 
-    copy_checked(url, &mut reader, &mut tmp, expected, progress)?;
+    copy_checked(url, &mut reader, &mut tmp, expected, &mut |n| progress(n, total))?;
     tmp.flush().with_context(|| format!("closing {}", tmp.path().display()))?;
     tmp.persist(path).with_context(|| format!("replacing {}", path.display()))?;
 

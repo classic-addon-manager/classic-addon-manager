@@ -15,12 +15,61 @@ use windows as platform;
 
 use std::fs;
 use std::path::Path;
+#[cfg(any(windows, target_os = "linux"))]
+use std::path::PathBuf;
 
 use anyhow::Result;
 
 use super::paths::Paths;
 
-pub use platform::{self_update, self_update_supported};
+pub use platform::self_update_supported;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Progress {
+    Downloading { received: u64, total: Option<u64> },
+    Verifying,
+}
+
+/// The caller owns the verified file throughout the countdown. Dropping it cancels installation.
+pub struct PreparedUpdate {
+    #[cfg(any(windows, target_os = "linux"))]
+    target_path: PathBuf,
+    #[cfg(any(windows, target_os = "linux"))]
+    source_path: PathBuf,
+    #[cfg(any(windows, target_os = "linux"))]
+    staging_dir: tempfile::TempDir,
+}
+
+/// Download to a private directory on the right filesystem and verify before allowing a restart.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn prepare_update(url: &str, checksum: &str, mut progress: impl FnMut(Progress)) -> Result<PreparedUpdate> {
+    use anyhow::Context;
+    let checksum = checksum.trim();
+    if !matches!(hex::decode(checksum), Ok(bytes) if bytes.len() == 32) {
+        progress(Progress::Verifying);
+        anyhow::bail!("No valid SHA-256 checksum was published for this update.");
+    }
+    let update = platform::stage()?;
+    crate::download::download_file(url, &update.source_path, &mut |received, total| {
+        progress(Progress::Downloading { received, total });
+    })
+    .context("error downloading update")?;
+    progress(Progress::Verifying);
+    checksum::verify_update_checksum(&update.source_path, checksum)?;
+    #[cfg(target_os = "linux")]
+    appimage::prepare_image(&update)?;
+    Ok(update)
+}
+
+impl PreparedUpdate {
+    /// Start the helper only once the countdown finishes. It takes ownership of the staging directory.
+    pub fn install(self, paths: &Paths) -> Result<()> {
+        platform::start_update_helper(paths, &self)?;
+        log::info!("Update helper started, exiting application.");
+        crate::logger::sync();
+        std::process::exit(0);
+    }
+}
 
 #[cfg(not(windows))]
 pub const ERR_SELF_UPDATE_UNSUPPORTED: &str =
@@ -40,13 +89,18 @@ mod platform {
         false
     }
 
-    pub fn self_update(_paths: &Paths, _update_url: &str, _checksum: &str) -> Result<()> {
+    pub(super) fn start_update_helper(_paths: &Paths, _update: &super::PreparedUpdate) -> Result<()> {
         Err(anyhow!(ERR_SELF_UPDATE_UNSUPPORTED))
     }
 
     pub(super) fn failure_path(_paths: &Paths) -> Result<PathBuf> {
         Ok(std::env::temp_dir().join("ClassicAddonManager").join(UPDATE_FAILURE_FILE_NAME))
     }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn prepare_update(_url: &str, _checksum: &str, _progress: impl FnMut(Progress)) -> Result<PreparedUpdate> {
+    anyhow::bail!(ERR_SELF_UPDATE_UNSUPPORTED)
 }
 
 /// Returns the report left behind by a failed update, if any, and removes it so it is shown once.

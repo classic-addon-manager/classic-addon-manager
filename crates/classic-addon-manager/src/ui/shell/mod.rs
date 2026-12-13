@@ -1,6 +1,6 @@
 //! Root view: title bar, 220 px sidebar, active page, adaptive Daru companion rail and the
-//! dialog backdrop. It also owns the sidebar's account area and the dialogs shown at startup (app update, Ko-fi).
-pub(crate) mod app_update_dialog;
+//! dialog backdrop. It also owns the sidebar's account area and startup notices.
+pub(crate) mod app_update;
 mod pane;
 mod sidebar;
 mod support_dialog;
@@ -16,8 +16,8 @@ use cam_ui::{
 };
 use gpui_kit::base::Root;
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Render, Styled, Window, deferred, div, prelude::FluentBuilder as _, px,
+    AnyView, App, AppContext as _, Context, Div, Entity, FocusHandle, Global, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Render, Styled, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 
 use self::pane::Pane;
@@ -51,6 +51,7 @@ fn set_docked_chat_width(width: f32, cx: &mut App) {
 }
 
 pub struct Shell {
+    update_focus: FocusHandle,
     active: PageId,
     started: bool,
     page: Option<AnyView>,
@@ -77,6 +78,7 @@ impl Shell {
         cx.observe(&state::app_info(cx), |_, _, cx| cx.notify()).detach();
         cx.observe_global::<TitleBarSlot>(|_, cx| cx.notify()).detach();
         Self {
+            update_focus: cx.focus_handle(),
             active: PageId::Dashboard,
             started: false,
             page: None,
@@ -205,15 +207,14 @@ impl Shell {
         let this = cx.entity();
         let on_select: PageHandler =
             Rc::new(move |id, window, cx| this.update(cx, |s, cx| s.set_active(id, window, cx)));
-        let sidebar = cx.new(|_| {
+        let sidebar = cx.new(|cx| {
+            cx.observe(&state::app_info(cx), |_, _, cx| cx.notify()).detach();
             Sidebar::new(SidebarProps {
                 active: self.active,
                 updates_available_count: 0,
-                update_available: false,
                 version: String::new(),
                 user_bar,
                 on_select,
-                on_open_update: Rc::new(app_update_dialog::open),
             })
         });
         let pane = Pane::new(sidebar.clone().into(), sidebar_pane_root, cx);
@@ -233,6 +234,9 @@ impl Render for Shell {
         if !state::is_ready(cx) {
             // the startup error alert can open before this
             return div().size_full().bg(t.background).children(dialog::backdrop(window, cx)).into_any_element();
+        }
+        if state::app_info(cx).read(cx).phase == state::app::UpdatePhase::Installing {
+            return app_update::restart_screen(cx);
         }
         if !self.started {
             self.start(window, cx);
@@ -273,11 +277,10 @@ impl Render for Shell {
 
         let (sidebar, sidebar_pane) = self.sidebar.clone().expect("the shell has started");
         let info = state::app_info(cx).read(cx);
-        let update_available = info.update_available();
         let version = (sidebar.read(cx).version() != info.version).then(|| info.version.clone());
         let updates = state::addons(cx).read(cx).updates_available_count;
         let active = self.active;
-        let sidebar_changed = sidebar.update(cx, |s, _| s.set(active, updates, update_available, version));
+        let sidebar_changed = sidebar.update(cx, |s, _| s.set(active, updates, version));
         let sidebar = div()
             .flex_none()
             .w(px(SIDEBAR_WIDTH))
@@ -289,6 +292,11 @@ impl Render for Shell {
         // The catalog caches its rows itself. gpui renders everything inside a cached view that renders again, cached
         // views included, so a pane around it would rebuild every row whenever one row is hovered.
         let page_reuse = !self.addons_page().is_some_and(|page| page.read(cx).shows_list());
+        let notice = app_update::dashboard(active, cx);
+        // Give Escape a dispatch target without taking focus away from a search field or dialog.
+        if notice.is_some() && window.focused(cx).is_none() {
+            window.focus(&self.update_focus, cx);
+        }
         let page_area = div()
             .relative()
             .flex()
@@ -297,6 +305,7 @@ impl Render for Shell {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
+            .children(notice)
             .children(self.page_pane.as_ref().map(|pane| pane::element(pane, page_reuse)))
             // Compact windows (< 1360 px): Daru overlays the right side of the page without covering the sidebar or
             // titlebar, and without squashing Dashboard or Addon Browser layouts. `occlude()` blocks pointer hits and
@@ -334,6 +343,7 @@ impl Render for Shell {
             });
 
         let shell = div()
+            .track_focus(&self.update_focus)
             .size_full()
             .relative()
             .flex()
@@ -358,6 +368,12 @@ impl Render for Shell {
                     && page.update(cx, |p, cx| p.handle_escape(cx))
                 {
                     cx.stop_propagation();
+                } else if ks.key == "escape"
+                    && this.active == PageId::Dashboard
+                    && this.update_focus.is_focused(window)
+                    && app_update::escape(cx)
+                {
+                    cx.stop_propagation();
                 }
             }))
             .child(TitleBar::new(
@@ -379,13 +395,12 @@ impl Render for Shell {
     }
 }
 
-/// Checks for an app update and opens its dialog when there is one. Otherwise opens the Ko-fi dialog when it is due.
+/// The support prompt is only shown when there is no update notice.
 fn show_startup_dialogs(window: &mut Window, cx: &mut Context<Shell>) {
-    let update_found = app_update_dialog::check(cx);
+    let update_found = app_update::check(cx);
     cx.spawn_in(window, async move |_, cx| {
-        if update_found.await {
-            let _ = cx.update(app_update_dialog::open);
-        } else if let Ok(due) = cx.update(|_, cx| support_dialog::is_due(cx))
+        if !update_found.await
+            && let Ok(due) = cx.update(|_, cx| support_dialog::is_due(cx))
             && due.await
         {
             let _ = cx.update(support_dialog::open);

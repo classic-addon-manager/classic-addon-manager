@@ -17,14 +17,10 @@ pub(super) fn remove_if_exists(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Compares the file's SHA-256 with the published checksum. No checksum => allowed with a warning;
-/// a mismatching file is deleted so it can never be installed.
+/// Compares the file's SHA-256 with the published checksum. A file without a matching
+/// checksum is deleted so it can never be installed.
 pub(super) fn verify_update_checksum(path: &Path, expected: &str) -> Result<()> {
     let expected = expected.trim();
-    if expected.is_empty() {
-        log::warn!("No checksum available for this update, skipping verification");
-        return Ok(());
-    }
 
     let actual = match file_sha256(path) {
         Ok(a) => a,
@@ -78,7 +74,9 @@ mod tests {
         let sum = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
         verify_update_checksum(&f, sum).unwrap();
         verify_update_checksum(&f, &sum.to_uppercase()).unwrap();
-        verify_update_checksum(&f, "").unwrap();
+        assert!(verify_update_checksum(&f, "").is_err());
+        assert!(!f.exists());
+        fs::write(&f, b"hello").unwrap();
         let err = verify_update_checksum(&f, &"0".repeat(64)).unwrap_err();
         assert_eq!(err.to_string(), ERR_UPDATE_VERIFICATION_FAILED);
         assert!(!f.exists());

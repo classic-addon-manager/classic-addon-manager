@@ -162,6 +162,10 @@ pub struct ApplicationRelease {
     pub version: String,
     pub url: String,
     pub checksum: String,
+    /// What's new: plain-text lines for this release, one per bullet. Null or missing when the server has no
+    /// summary for it (and from servers older than the field), which hides What's new.
+    #[serde(deserialize_with = "null_default")]
+    pub highlights: Vec<String>,
 }
 
 /// The signed-in account (`GET /me`).
@@ -226,10 +230,11 @@ pub fn latest_releases(names: &[String]) -> Result<HashMap<String, Release>, Api
 /// latest beta (pre-release) version.
 pub fn latest_application_release(beta: bool) -> Result<ApplicationRelease, ApiError> {
     let path = if beta { "/latest_application_release?channel=beta" } else { "/latest_application_release" };
-    let release: ApplicationRelease = request(Method::Get, path, Body::None)?;
+    let mut release: ApplicationRelease = request(Method::Get, path, Body::None)?;
     if release.version.is_empty() || release.url.is_empty() {
         return Err(missing_fields("application release"));
     }
+    release.highlights.retain(|line| !line.trim().is_empty());
     Ok(release)
 }
 

@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 
 pub use assets::Assets;
+pub use state::app::{FailureStep, UpdatePhase};
 pub use ui::{PageId, Shell, navigate};
 
 /// Window logical size in pixels, also the minimum. gpui-kit's `WindowBorder` (hosted by `Root`) draws the
@@ -50,6 +51,15 @@ pub fn init(cx: &mut App, backend: Arc<Backend>) {
 /// would never see an app update. Call after [`init`], before [`open_window`] starts the update check.
 pub fn set_app_version(cx: &mut App, version: &str) {
     state::app_info(cx).update(cx, |info, _| info.version = version.to_owned());
+}
+
+/// Lets the dev harness render in-flight updates without replacing the running test executable.
+pub fn set_update_phase(cx: &mut App, phase: UpdatePhase, supported: bool) {
+    state::app_info(cx).update(cx, |info, cx| {
+        info.self_update_supported = supported;
+        info.set_phase(phase, cx);
+        cx.notify();
+    });
 }
 
 /// The app window's options at `bounds`: client-side decorations on a transparent background.

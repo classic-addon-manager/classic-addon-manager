@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use crate::state::{self, SettingsState, tasks::error_message};
 use crate::ui::accent::ACCENT_PRESETS;
-use crate::ui::shell::app_update_dialog;
+use crate::ui::shell::app_update;
 
 const DIALOG_TITLE: &str = "Select ArcheAge Classic Documents directory";
 const ERROR_TITLE: &str = "Error during directory selection.";
@@ -221,7 +221,7 @@ impl Render for SettingsPage {
                         |this, checked: &bool, _, cx| {
                             let enabled = *checked;
                             this.settings.update(cx, |s, cx| s.set_beta_updates(enabled, cx));
-                            app_update_dialog::recheck(enabled, cx);
+                            app_update::recheck(enabled, cx);
                         },
                     )))
                     .test_support(),

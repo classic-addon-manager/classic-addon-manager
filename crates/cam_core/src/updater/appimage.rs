@@ -11,9 +11,8 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow};
 
-use super::checksum::{ERR_UPDATE_VERIFICATION_FAILED, remove_if_exists, verify_update_checksum};
-use super::{ERR_SELF_UPDATE_UNSUPPORTED, Paths, UPDATE_FAILURE_FILE_NAME};
-use crate::{download, logger};
+use super::checksum::remove_if_exists;
+use super::{ERR_SELF_UPDATE_UNSUPPORTED, Paths, PreparedUpdate, UPDATE_FAILURE_FILE_NAME};
 
 /// Whether this installation can replace itself.
 pub fn self_update_supported() -> bool {
@@ -22,18 +21,6 @@ pub fn self_update_supported() -> bool {
 
 pub(super) fn failure_path(paths: &Paths) -> Result<PathBuf> {
     Ok(paths.cache_dir()?.join(UPDATE_FAILURE_FILE_NAME))
-}
-
-/// Downloads and installs the update, then exits the process. Returns only on failure.
-pub fn self_update(paths: &Paths, update_url: &str, checksum: &str) -> Result<()> {
-    let update = prepare_update(update_url, checksum)?;
-    if let Err(e) = start_update_helper(paths, &update) {
-        let _ = fs::remove_dir_all(&update.staging_dir);
-        return Err(e);
-    }
-    log::info!("AppImage update helper started, exiting application.");
-    logger::sync();
-    std::process::exit(0);
 }
 
 /// `APPIMAGE` identifies the outer image (`current_exe` points inside its temporary mount). Symlinks are resolved so
@@ -64,33 +51,20 @@ fn validate_app_image(path: &Path) -> Result<()> {
     Ok(())
 }
 
-struct AppImageUpdate {
-    target_path: PathBuf,
-    source_path: PathBuf,
-    staging_dir: PathBuf,
+/// Stage on the target filesystem so the helper can rename the file atomically.
+pub(super) fn stage() -> Result<PreparedUpdate> {
+    let target_path = app_image_target()?;
+    let staging_dir = staging_dir(target_path.parent().unwrap_or(Path::new("/")))?;
+    let source_path = staging_dir.path().join("update.AppImage");
+    Ok(PreparedUpdate { target_path, source_path, staging_dir })
 }
 
-/// Stage on the target filesystem so the helper's rename cannot become a cross-device copy.
-/// Every failure before the helper starts leaves the installed image untouched.
-fn prepare_update(update_url: &str, checksum: &str) -> Result<AppImageUpdate> {
-    let target = app_image_target()?;
-    let checksum = checksum.trim();
-    match hex::decode(checksum) {
-        Ok(d) if d.len() == 32 => {}
-        _ => return Err(anyhow!(ERR_UPDATE_VERIFICATION_FAILED)),
-    }
-    let info = fs::metadata(&target)?;
-    // Dropping the staging directory on any error below removes it.
-    let staging = staging_dir(target.parent().unwrap_or(Path::new("/")))?;
-    let source = staging.path().join("update.AppImage");
-    download::download_file(update_url, &source)?;
-    verify_update_checksum(&source, checksum)?;
-    validate_app_image(&source)?;
-    let f = fs::OpenOptions::new().read(true).write(true).open(&source)?;
-    f.set_permissions(info.permissions())?;
+pub(super) fn prepare_image(update: &PreparedUpdate) -> Result<()> {
+    validate_app_image(&update.source_path)?;
+    let f = fs::OpenOptions::new().read(true).write(true).open(&update.source_path)?;
+    f.set_permissions(fs::metadata(&update.target_path)?.permissions())?;
     f.sync_all()?;
-    // From here on the helper script owns the directory and removes it.
-    Ok(AppImageUpdate { target_path: target, source_path: source, staging_dir: staging.keep() })
+    Ok(())
 }
 
 /// A new private directory next to the AppImage, on the same filesystem.
@@ -119,7 +93,7 @@ if ! mv -f -- "$source" "$target"; then
 fi
 rm -f -- "$staging/update.sh"
 rmdir -- "$staging"
-"$target"
+"$target" --updated
 status=$?
 if [ "$status" -ne 0 ]; then
     printf 'The updated AppImage "%s" exited with status %s. Please download a working version manually, no backup was retained.\n' "$target" "$status" > "$failure"
@@ -155,10 +129,10 @@ fn relaunch_environment(
     result
 }
 
-fn start_update_helper(paths: &Paths, update: &AppImageUpdate) -> Result<()> {
+pub(super) fn start_update_helper(paths: &Paths, update: &PreparedUpdate) -> Result<()> {
     let failure = failure_path(paths)?;
     remove_if_exists(&failure).context("clearing previous update failure")?;
-    let script = update.staging_dir.join("update.sh");
+    let script = update.staging_dir.path().join("update.sh");
     fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -173,7 +147,7 @@ fn start_update_helper(paths: &Paths, update: &AppImageUpdate) -> Result<()> {
         .arg(std::process::id().to_string())
         .arg(&update.target_path)
         .arg(&update.source_path)
-        .arg(&update.staging_dir)
+        .arg(update.staging_dir.path())
         .arg(&failure);
     cmd.env_clear();
     cmd.envs(relaunch_environment(std::env::vars_os(), &app_dir));

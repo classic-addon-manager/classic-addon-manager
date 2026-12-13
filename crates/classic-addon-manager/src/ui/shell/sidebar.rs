@@ -6,8 +6,8 @@ use std::{
 };
 
 use cam_ui::{
-    icons::{self, Lucide},
-    theme::{TokensExt, Tw, TwText, alpha, lerp, lerp_color, radius, tw},
+    icons::Lucide,
+    theme::{TokensExt, TwText, alpha, lerp, lerp_color, radius},
 };
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{IconNamed, animation::cubic_bezier};
@@ -21,8 +21,6 @@ use crate::ui::pages::{PAGE_DEFINITIONS, PageId};
 type ClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// Navigates to the page the user picked.
 pub type PageHandler = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
-/// Opens the app update dialog from the sidebar banner.
-pub type OpenUpdateHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A sidebar entry: icon and label, in the primary colour when active or hovered, with a count badge when
 /// `badge_count > 0`.
@@ -186,11 +184,9 @@ impl RenderOnce for SidebarItem {
 pub struct SidebarProps {
     pub active: PageId,
     pub updates_available_count: usize,
-    pub update_available: bool,
     pub version: String,
     pub user_bar: AnyView,
     pub on_select: PageHandler,
-    pub on_open_update: OpenUpdateHandler,
 }
 
 /// Fixed width of the navigation sidebar in logical pixels.
@@ -206,17 +202,13 @@ impl Sidebar {
         Self { props }
     }
 
-    /// Shows `active` as the current page, the update count and banner, and `version` when it is `Some`. Returns
+    /// Shows `active` as the current page, the update count, and `version` when it is `Some`. Returns
     /// whether that changed what the sidebar shows.
-    pub fn set(&mut self, active: PageId, updates: usize, update_available: bool, version: Option<String>) -> bool {
+    pub fn set(&mut self, active: PageId, updates: usize, version: Option<String>) -> bool {
         let p = &mut self.props;
-        let changed = p.active != active
-            || p.updates_available_count != updates
-            || p.update_available != update_available
-            || version.is_some();
+        let changed = p.active != active || p.updates_available_count != updates || version.is_some();
         p.active = active;
         p.updates_available_count = updates;
-        p.update_available = update_available;
         if let Some(version) = version {
             p.version = version;
         }
@@ -236,8 +228,6 @@ impl Render for Sidebar {
 
 fn sidebar(props: &SidebarProps, cx: &App) -> impl IntoElement {
     let t = cx.tokens();
-    let emerald = tw(Tw::Emerald, 500);
-    let emerald_400 = tw(Tw::Emerald, 400);
     let version = props.version.clone();
 
     let nav = PAGE_DEFINITIONS
@@ -267,33 +257,7 @@ fn sidebar(props: &SidebarProps, cx: &App) -> impl IntoElement {
         .py(px(8.0))
         // nav
         .child(div().flex_1().relative().child(div().flex().flex_col().gap(px(4.0)).px(px(8.0)).children(nav)))
-        // update available banner
-        .when(props.update_available, |d| {
-            let on_open = props.on_open_update.clone();
-            d.child(
-                div()
-                    .id("update-banner")
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .mx(px(8.0))
-                    .mb(px(4.0))
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(radius::LG)
-                    .border_1()
-                    .border_color(alpha(emerald, 0.2))
-                    .bg(alpha(emerald, 0.1))
-                    .text_color(emerald_400)
-                    .text_xs_tw()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(alpha(emerald, 0.2)))
-                    .on_click(move |_, window, cx| on_open(window, cx))
-                    .child(svg().path(icons::CIRCLE_ARROW_UP.path()).size(px(14.0)).flex_none().text_color(emerald_400))
-                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child("Update Available"))
-                    .test_support(),
-            )
-        })
+        .children(super::app_update::sidebar(props.active, cx))
         // account area (`shell::user_bar`)
         .child(div().w_full().child(props.user_bar.clone()))
         // version footer

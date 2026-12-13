@@ -1,10 +1,9 @@
-//! Small widgets shared by the dialogs of this module (not generally reusable enough for `cam_ui::components`).
+//! Small widgets used by the views of this module (not generally reusable enough for `cam_ui::components`).
 use cam_ui::{
     components::{ClickHandler, StyleMergeExt as _},
-    icons::Lucide,
     theme::{TwText, radius, shadow_md_tinted},
 };
-use gpui_kit::component::Icon;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, hsla, prelude::FluentBuilder as _,
@@ -12,7 +11,7 @@ use gpui_kit::{
 };
 
 /// Solid-colour button with its own hover colour and a shadow tinted to match. The shared `Button` cannot restyle its
-/// hover state, so the dialogs use this one for their emerald action buttons.
+/// hover state, so the update banner uses this one for its action button.
 #[derive(IntoElement)]
 pub struct TintedButton {
     id: ElementId,
@@ -97,18 +96,6 @@ impl RenderOnce for TintedButton {
             })
             .merge_style(&self.style)
             .children(self.children)
+            .test_support()
     }
-}
-
-/// The tinted 40 px rounded tile with a centred 20 px icon in the headers of the update and support dialogs.
-pub fn icon_tile(icon: Lucide, bg: Hsla, fg: Hsla) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .size(px(40.0))
-        .rounded(radius::XL)
-        .bg(bg)
-        .child(Icon::new(icon).size(px(20.0)).text_color(fg))
 }

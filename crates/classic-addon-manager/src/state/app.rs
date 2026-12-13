@@ -2,16 +2,49 @@
 use cam_core::{VERSION, api::ApplicationRelease};
 use gpui_kit::Context;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureStep {
+    Download,
+    Verify,
+    Restart,
+    PreviousLaunch,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub enum UpdatePhase {
+    #[default]
+    Idle,
+    Downloading {
+        received: u64,
+        total: Option<u64>,
+    },
+    Verifying,
+    Restarting(u8),
+    Installing,
+    Failed {
+        step: FailureStep,
+        details: String,
+    },
+    Updated,
+}
+
+impl UpdatePhase {
+    pub fn running(&self) -> bool {
+        matches!(self, Self::Downloading { .. } | Self::Verifying | Self::Restarting(_) | Self::Installing)
+    }
+}
+
 pub struct AppInfoState {
     pub version: String,
-    /// The newer release the last update lookup found, if any.
     pub update_information: Option<ApplicationRelease>,
-    /// Whether this installation can replace itself (Windows or a Linux AppImage).
     pub self_update_supported: bool,
-    /// True while a self update downloads and installs.
-    pub self_updating: bool,
-    /// Number of the latest update lookup, so the answer of an earlier one that arrives late is dropped.
+    pub phase: UpdatePhase,
+    pub minimized: bool,
+    pub details_open: bool,
+    /// A later lookup wins if a channel change races the startup check.
     update_lookup: u64,
+    /// Recheck the latest channel after a failed attempt without changing an in-flight target.
+    pub deferred_channel: Option<bool>,
 }
 
 impl AppInfoState {
@@ -20,41 +53,49 @@ impl AppInfoState {
             version: VERSION.to_string(),
             update_information: None,
             self_update_supported: false,
-            self_updating: false,
+            phase: UpdatePhase::Idle,
+            minimized: false,
+            details_open: false,
             update_lookup: 0,
+            deferred_channel: None,
         }
     }
 
-    pub fn update_available(&self) -> bool {
-        self.update_information.is_some()
+    pub fn has_notice(&self) -> bool {
+        self.update_information.is_some() || self.phase != UpdatePhase::Idle
     }
 
-    /// Starts an update lookup and returns its number for [`Self::finish_update_lookup`].
     pub fn begin_update_lookup(&mut self) -> u64 {
         self.update_lookup += 1;
         self.update_lookup
     }
 
-    /// Stores what lookup `id` found, `None` clearing a release found before. Does nothing when a later lookup has
-    /// started since. Returns whether the result was stored.
-    pub fn finish_update_lookup(&mut self, id: u64, found: Option<ApplicationRelease>, cx: &mut Context<Self>) -> bool {
-        if id != self.update_lookup {
-            return false;
+    pub fn finish_update_lookup(&mut self, id: u64, found: Option<ApplicationRelease>, cx: &mut Context<Self>) {
+        // Never change the target underneath an active download or its countdown.
+        if id != self.update_lookup || self.phase.running() || self.update_information == found {
+            return;
         }
-        if self.update_information != found {
-            self.update_information = found;
-            cx.notify();
+        self.update_information = found;
+        self.minimized = false;
+        self.details_open = false;
+        if let UpdatePhase::Failed { step, .. } = self.phase
+            && step != FailureStep::PreviousLaunch
+        {
+            self.phase = UpdatePhase::Idle;
         }
-        true
-    }
-
-    pub fn set_self_update_supported(&mut self, supported: bool, cx: &mut Context<Self>) {
-        self.self_update_supported = supported;
         cx.notify();
     }
 
-    pub fn set_self_updating(&mut self, updating: bool, cx: &mut Context<Self>) {
-        self.self_updating = updating;
+    pub fn set_phase(&mut self, phase: UpdatePhase, cx: &mut Context<Self>) {
+        if phase == self.phase {
+            return;
+        }
+        // Keep a minimized download in the sidebar until attention is needed again.
+        if matches!(phase, UpdatePhase::Failed { .. } | UpdatePhase::Restarting(_)) {
+            self.minimized = false;
+        }
+        self.details_open = false;
+        self.phase = phase;
         cx.notify();
     }
 }

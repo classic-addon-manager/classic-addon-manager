@@ -6,6 +6,7 @@ mod install_zip;
 mod list_item;
 mod model;
 mod phase_ui;
+pub(crate) use phase_ui::format_bytes;
 mod repo_match;
 mod toolbar;
 mod update_dialog;
